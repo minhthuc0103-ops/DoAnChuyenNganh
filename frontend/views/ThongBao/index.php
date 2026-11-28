@@ -317,6 +317,7 @@ $ttMap = [
             <span id="aiTagUrgency" class="pill p-red" style="font-size:10px;"></span>
           </div>
           <div id="aiAdviceText" style="font-size:12px;color:var(--text2);line-height:1.5;"></div>
+          <div id="aiQuickPills" style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;"></div>
         </div>
 
         <!-- Ảnh trước khi sửa -->
@@ -551,31 +552,95 @@ function setStar(id, val) {
 // AI Phân loại AJAX
 document.addEventListener('DOMContentLoaded', () => {
   const btnAi = document.getElementById('btnAiPhanLoai');
-  if (btnAi) {
-    btnAi.addEventListener('click', async () => {
-      const viTri = document.getElementById('inputViTri')?.value.trim() || '';
-      const moTa  = document.getElementById('inputMoTa')?.value.trim() || '';
+  const box = document.getElementById('aiResultBox');
+  const tagCat = document.getElementById('aiTagCategory');
+  const tagUrg = document.getElementById('aiTagUrgency');
+  const advice = document.getElementById('aiAdviceText');
+  const quickPills = document.getElementById('aiQuickPills');
+  const hiddenInput = document.getElementById('inputAiPhanLoai');
 
-      if (!viTri && !moTa) {
-        alert('Vui lòng nhập vị trí hoặc mô tả trước để AI có thể phân loại.');
-        return;
-      }
+  const quickIssues = [
+    {
+      label: '⚡ Chập điện / Tia lửa',
+      viTri: 'Ổ cắm điện phòng ngủ',
+      moTa: 'Ổ cắm điện phát ra tia lửa xẹt xẹt và có mùi khét, cần thợ kiểm tra gấp.'
+    },
+    {
+      label: '💡 Đèn không sáng',
+      viTri: 'Đèn trần phòng khách',
+      moTa: 'Bật công tắc nhưng bóng đèn nhấp nháy rồi tắt hẳn, không sáng lại.'
+    },
+    {
+      label: '💧 Nghẹt bồn cầu',
+      viTri: 'Nhà vệ sinh',
+      moTa: 'Bồn cầu xả nước không thoát, có dấu hiệu tắc và nước dâng cao.'
+    },
+    {
+      label: '🚰 Rò rỉ vòi nước',
+      viTri: 'Vòi bồn rửa lavabo',
+      moTa: 'Vòi nước bị rò rỉ nhỏ giọt liên tục dù đã khóa chặt van nước.'
+    },
+    {
+      label: '❄️ Máy lạnh không mát / chảy nước',
+      viTri: 'Máy lạnh phòng ngủ',
+      moTa: 'Máy lạnh bật nhưng không phả hơi mát và có nước nhỏ giọt xuống sàn.'
+    },
+    {
+      label: '🚪 Kẹt khóa cửa',
+      viTri: 'Cửa chính ra vào',
+      moTa: 'Ổ khóa bị kẹt then, tra chìa khóa vào rất khó vặn và dễ bị hóc chìa.'
+    },
+    {
+      label: '🧱 Thấm dột trần / Tường',
+      viTri: 'Góc tường và trần nhà',
+      moTa: 'Trần nhà bị ố vàng loang lổ và có nước rỉ xuống khi trời mưa.'
+    }
+  ];
 
-      btnAi.disabled = true;
-      btnAi.innerHTML = '⏳ Đang phân tích...';
+  function renderQuickPills() {
+    if (!quickPills) return;
+    quickPills.innerHTML = '<div style="width:100%;font-size:11px;font-weight:700;color:var(--accent);margin-bottom:2px;">✨ Chọn nhanh mẫu sự cố thường gặp để AI tự điền:</div>';
+    quickIssues.forEach(item => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pill';
+      btn.style.cssText = 'cursor:pointer;border:1px solid rgba(124,92,252,.4);background:var(--bg2);color:var(--text);font-size:11px;padding:4px 9px;border-radius:15px;transition:all .15s;';
+      btn.textContent = item.label;
+      btn.onmouseenter = () => { btn.style.background = 'var(--accent)'; btn.style.color = '#fff'; };
+      btn.onmouseleave = () => { btn.style.background = 'var(--bg2)'; btn.style.color = 'var(--text)'; };
+      btn.onclick = () => {
+        const inpViTri = document.getElementById('inputViTri');
+        const inpMoTa = document.getElementById('inputMoTa');
+        if (inpViTri) inpViTri.value = item.viTri;
+        if (inpMoTa) inpMoTa.value = item.moTa;
+        triggerAiAnalysis();
+      };
+      quickPills.appendChild(btn);
+    });
+  }
 
-      try {
-        const formData = new FormData();
-        formData.append('vi_tri', viTri);
-        formData.append('mo_ta', moTa);
+  async function triggerAiAnalysis() {
+    const viTri = document.getElementById('inputViTri')?.value.trim() || '';
+    const moTa  = document.getElementById('inputMoTa')?.value.trim() || '';
+    const danhMuc = document.getElementById('selectDanhMuc')?.value || '';
 
-        const res = await fetch('index.php?controller=thongbao&action=aiPhanLoai', {
-          method: 'POST',
-          body: formData
-        });
-        const data = await res.json();
+    btnAi.disabled = true;
+    btnAi.innerHTML = '⏳ Đang phân tích...';
 
-        if (data.success) {
+    try {
+      const formData = new FormData();
+      formData.append('vi_tri', viTri);
+      formData.append('mo_ta', moTa);
+      formData.append('danh_muc', danhMuc);
+
+      const res = await fetch('index.php?controller=thongbao&action=aiPhanLoai', {
+        method: 'POST',
+        body: formData
+      });
+      const data = await res.json();
+
+      if (data && data.success) {
+        if (!data.is_empty) {
           // Tự động chọn danh mục
           const sel = document.getElementById('selectDanhMuc');
           if (sel && data.danh_muc) {
@@ -589,28 +654,26 @@ document.addEventListener('DOMContentLoaded', () => {
             const lbl = document.getElementById(`lbl_muc_do_${data.muc_do}`);
             if (lbl) selectMucDo(lbl);
           }
-
-          // Hiển thị hộp tư vấn AI
-          const box = document.getElementById('aiResultBox');
-          const tagCat = document.getElementById('aiTagCategory');
-          const tagUrg = document.getElementById('aiTagUrgency');
-          const advice = document.getElementById('aiAdviceText');
-          const hiddenInput = document.getElementById('inputAiPhanLoai');
-
-          tagCat.textContent = data.danh_muc_ten;
-          tagUrg.textContent = data.muc_do_ten;
-          advice.textContent = data.loi_khuyen;
-          if (hiddenInput) hiddenInput.value = data.phan_tich;
-
-          box.style.display = 'block';
         }
-      } catch (err) {
-        console.error(err);
-      } finally {
-        btnAi.disabled = false;
-        btnAi.innerHTML = '🤖 AI Phân tích & Gợi ý an toàn';
+
+        if (tagCat) tagCat.textContent = data.danh_muc_ten;
+        if (tagUrg) tagUrg.textContent = data.muc_do_ten;
+        if (advice) advice.innerHTML = data.loi_khuyen;
+        if (hiddenInput) hiddenInput.value = data.phan_tich;
+
+        renderQuickPills();
+        if (box) box.style.display = 'block';
       }
-    });
+    } catch (err) {
+      console.error(err);
+    } finally {
+      btnAi.disabled = false;
+      btnAi.innerHTML = '🤖 AI Phân tích & Gợi ý an toàn';
+    }
+  }
+
+  if (btnAi) {
+    btnAi.addEventListener('click', triggerAiAnalysis);
   }
 });
 </script>

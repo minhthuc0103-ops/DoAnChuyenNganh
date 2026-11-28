@@ -58,7 +58,7 @@
   </div>
 </div>
 
-<script src="frontend/assets/js/layouts-footer-4.js"></script>
+<script src="frontend/assets/js/layouts-footer-4.js?v=<?= (int)@filemtime(__DIR__ . '/../../assets/js/layouts-footer-4.js') ?>"></script>
 
 <link rel="stylesheet" href="frontend/assets/css/layouts-footer-2.css">
 

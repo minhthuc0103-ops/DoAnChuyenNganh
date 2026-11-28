@@ -61,11 +61,28 @@ async function sendAI() {
 }
 
 async function clearAI() {
-  if (!confirm('Xóa lịch sử chat?')) return;
+  const userMsgs = document.querySelectorAll('#aiMessages .ai-msg.user');
+  if (userMsgs.length > 0) {
+    const ok = await openAppConfirm({
+      title: 'Xóa lịch sử chat AI',
+      message: 'Bạn có chắc chắn muốn xóa toàn bộ lịch sử trò chuyện với AI?',
+      okText: 'Xóa lịch sử',
+      danger: true
+    });
+    if (!ok) return;
+  }
+
   try { await fetch('index.php?controller=ai&action=clear', {method:'POST'}); } catch(e) {}
   const box = document.getElementById('aiMessages');
-  box.innerHTML = '';
-  appendMsg('bot', 'Đã xóa lịch sử. Bạn cần hỗ trợ gì? 🏠');
+  if (box) {
+    box.innerHTML = `
+      <div class="ai-msg bot">
+        <div class="ai-bubble">Đã làm mới cuộc trò chuyện. Tôi có thể hỗ trợ gì cho bạn? 🏠</div>
+      </div>
+    `;
+    const sug = document.getElementById('aiSuggestions');
+    if (sug) sug.style.display = 'flex';
+  }
 }
 
 function escHtml(s) {

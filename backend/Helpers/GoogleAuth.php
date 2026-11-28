@@ -80,13 +80,19 @@ class GoogleAuth
         }
 
         $ch = curl_init(self::TOKEN_URL);
+        // Trên Windows / XAMPP thường bị lỗi thiếu CA bundle (SSL certificate problem: unable to get local issuer certificate)
+        $isLocal = !empty($c['redirect_uri']) && (
+            str_contains($c['redirect_uri'], 'localhost') || str_contains($c['redirect_uri'], '127.0.0.1')
+        );
+        $verifyPeer = $isLocal ? false : true;
+
         curl_setopt_array($ch, [
             CURLOPT_POST           => true,
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CONNECTTIMEOUT => 5,
-            CURLOPT_TIMEOUT        => 10,
-            CURLOPT_SSL_VERIFYPEER => true,
-            CURLOPT_SSL_VERIFYHOST => 2,
+            CURLOPT_CONNECTTIMEOUT => 10,
+            CURLOPT_TIMEOUT        => 15,
+            CURLOPT_SSL_VERIFYPEER => $verifyPeer,
+            CURLOPT_SSL_VERIFYHOST => $verifyPeer ? 2 : 0,
             CURLOPT_POSTFIELDS     => http_build_query([
                 'code'          => $code,
                 'client_id'     => $c['client_id'],
@@ -97,11 +103,13 @@ class GoogleAuth
             ]),
         ]);
         $raw = curl_exec($ch);
+        $curlErr = curl_error($ch);
         curl_close($ch);
         $j = is_string($raw) ? json_decode($raw, true) : null;
         if (!is_array($j) || empty($j['id_token'])) {
-            error_log('GoogleAuth: đổi code lấy token thất bại: ' . (is_array($j) ? ($j['error'] ?? '?') : 'không kết nối được'));
-            return [null, 'Không đăng nhập được bằng Google. Vui lòng thử lại sau.'];
+            $errDetail = is_array($j) ? ($j['error_description'] ?? $j['error'] ?? '?') : ($curlErr ?: 'không kết nối được');
+            error_log('GoogleAuth: đổi code lấy token thất bại: ' . $errDetail);
+            return [null, 'Không đăng nhập được bằng Google (' . $errDetail . '). Vui lòng thử lại.'];
         }
 
         // id_token nhận trực tiếp từ Google qua TLS nên không cần kiểm chữ ký; vẫn kiểm các trường bắt buộc.

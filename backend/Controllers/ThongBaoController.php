@@ -144,13 +144,34 @@ class ThongBaoController
 
         $vi_tri = trim($_POST['vi_tri'] ?? $_GET['vi_tri'] ?? '');
         $mo_ta  = trim($_POST['mo_ta'] ?? $_GET['mo_ta'] ?? '');
+        $danh_muc_chon = trim($_POST['danh_muc'] ?? $_GET['danh_muc'] ?? '');
         $text   = mb_strtolower($vi_tri . ' ' . $mo_ta, 'UTF-8');
 
         if ($text === '') {
+            $danh_muc = 'khac';
+            $danh_muc_ten = 'Tư vấn chung';
+            if (!empty($danh_muc_chon) && $danh_muc_chon !== 'khac') {
+                $danh_muc = $danh_muc_chon;
+                $mapTen = [
+                    'dien' => 'Hệ thống Điện & Chiếu sáng',
+                    'nuoc' => 'Hệ thống Nước & Vệ sinh',
+                    'thiet_bi' => 'Thiết bị Gia dụng & Điện lạnh',
+                    'noi_that' => 'Nội thất & Khóa cửa',
+                    'tuong_tran' => 'Tường, Trần & Kết cấu',
+                ];
+                $danh_muc_ten = $mapTen[$danh_muc] ?? 'Khác';
+            }
+
             echo json_encode([
-                'success' => false,
-                'message' => 'Vui lòng nhập vị trí hoặc mô tả để AI phân loại.'
-            ]);
+                'success'       => true,
+                'is_empty'      => true,
+                'danh_muc'      => $danh_muc,
+                'danh_muc_ten'  => $danh_muc_ten,
+                'muc_do'        => 'trung_binh',
+                'muc_do_ten'    => 'Trung bình',
+                'loi_khuyen'    => '💡 Bạn có thể chọn nhanh một mẫu sự cố bên dưới để AI tự động điền vị trí, mô tả và hướng dẫn an toàn, hoặc tự nhập mô tả ở trên.',
+                'phan_tich'     => 'AI đang chờ thông tin mô tả chi tiết từ bạn.'
+            ], JSON_UNESCAPED_UNICODE);
             exit;
         }
 

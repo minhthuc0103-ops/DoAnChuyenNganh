@@ -4,114 +4,178 @@ require_once __DIR__ . '/../config/ai.php';
 
 class AiController
 {
+    /**
+     * API Chat chính của RoomManager AI
+     */
     public function chat()
     {
-        header('Content-Type: application/json');
+        header('Content-Type: application/json; charset=utf-8');
         $input   = json_decode(file_get_contents('php://input'), true);
         $message = trim($input['message'] ?? '');
         if (!$message) {
             echo json_encode(['ok' => false, 'message' => 'Tin nhắn trống']);
             exit;
         }
+
         try {
-            if (AI_PROVIDER === 'local') {
-                $reply = $this->localAI($message);
-            } elseif (AI_PROVIDER === 'claude') {
-                $reply = $this->callClaude($message);
-            } elseif (AI_PROVIDER === 'gemini') {
-                $reply = $this->callGemini($message);
-            } else {
-                $reply = $this->callOpenAI($message);
-            }
-            echo json_encode(['ok' => true, 'reply' => $reply]);
-        } catch (\Exception $e) {
+            $db = Database::getInstance();
+            $reply = $this->processMessage($db, $message);
+            echo json_encode(['ok' => true, 'reply' => $reply], JSON_UNESCAPED_UNICODE);
+        } catch (\Throwable $e) {
+            error_log('AI Chat Exception: ' . $e->getMessage());
             echo json_encode(['ok' => false, 'message' => $e->getMessage()]);
         }
         exit;
     }
 
+    /**
+     * Xóa lịch sử chat của phiên hiện tại
+     */
     public function clear()
     {
         $_SESSION['ai_history'] = [];
-        header('Content-Type: application/json');
+        try {
+            $db = Database::getInstance();
+            $sessId = session_id() ?: 'guest';
+            $db->prepare("DELETE FROM ai_messages WHERE session_id = ?")->execute([$sessId]);
+        } catch (\Throwable $e) {}
+
+        header('Content-Type: application/json; charset=utf-8');
         echo json_encode(['ok' => true]);
         exit;
     }
 
-    // ═══════════════════════════════════════════════════
-    //  LOCAL AI — Toàn bộ logic xử lý câu hỏi
-    // ═══════════════════════════════════════════════════
-    private function localAI(string $message): string
+    /**
+     * Quy trình xử lý tin nhắn đa tầng:
+     * 1. Chuẩn hóa tiếng Việt không dấu một lần
+     * 2. Tầng 1: Rule-based & SQL nội bộ (chính xác 100%, 0 delay, 0 cost)
+     * 3. Tầng 2: Kho tri thức ai_knowledge (BM25 ranking + pre-filter SQL)
+     * 4. Tầng 3: LLM thông minh làm lớp dự phòng (Gemini/Claude/OpenAI) kèm Live Context & Lịch sử
+     * 5. Tầng 4: Lưu vào ai_unknown & phản hồi hướng dẫn
+     */
+    private function processMessage(PDO $db, string $message): string
     {
-        $msg       = mb_strtolower($message, 'UTF-8');
-        $db        = Database::getInstance();
+        $normMsg = self::normalize($message);
+
+        // Chế độ ép buộc dùng riêng 1 LLM (nếu cấu hình)
+        if (AI_PROVIDER === 'claude') {
+            $reply = $this->callClaudeWithContext($db, $message);
+            $this->saveHistoryTurn($db, 'user', $message);
+            $this->saveHistoryTurn($db, 'assistant', $reply);
+            return $reply;
+        }
+        if (AI_PROVIDER === 'gemini') {
+            $reply = $this->callGeminiWithContext($db, $message);
+            $this->saveHistoryTurn($db, 'user', $message);
+            $this->saveHistoryTurn($db, 'assistant', $reply);
+            return $reply;
+        }
+        if (AI_PROVIDER === 'openai') {
+            $reply = $this->callOpenAIWithContext($db, $message);
+            $this->saveHistoryTurn($db, 'user', $message);
+            $this->saveHistoryTurn($db, 'assistant', $reply);
+            return $reply;
+        }
+
+        // TẦNG 1: Logic dữ liệu chính xác nội bộ (SQL + Rules)
+        $localReply = $this->localAI($db, $message, $normMsg);
+        if ($localReply !== null) {
+            $this->saveHistoryTurn($db, 'user', $message);
+            $this->saveHistoryTurn($db, 'assistant', $localReply);
+            return $localReply;
+        }
+
+        // TẦNG 2: Tìm trong kho kiến thức ai_knowledge (BM25 Ranking + Pre-filter)
+        $knowledgeReply = $this->searchKnowledge($db, $message, $normMsg);
+        if ($knowledgeReply !== null) {
+            $this->saveHistoryTurn($db, 'user', $message);
+            $this->saveHistoryTurn($db, 'assistant', $knowledgeReply);
+            return $knowledgeReply;
+        }
+
+        // TẦNG 3: LLM thật (Gemini / Claude / OpenAI) làm lớp dự phòng thông minh
+        if (AI_PROVIDER === 'hybrid' || $this->hasAnyLlmKey()) {
+            $llmReply = $this->fallbackToLLM($db, $message);
+            if ($llmReply !== null) {
+                $this->saveHistoryTurn($db, 'user', $message);
+                $this->saveHistoryTurn($db, 'assistant', $llmReply);
+                return $llmReply;
+            }
+        }
+
+        // TẦNG 4: Lưu lại câu hỏi chưa có lời giải & hướng dẫn người dùng
+        $accountId = (int)($_SESSION['user_id'] ?? 0);
+        $hoTen = $_SESSION['ho_ten'] ?? $_SESSION['user'] ?? 'bạn';
+        $this->saveUnknown($db, $message, $accountId, $hoTen);
+
+        $defaultReply = "🤔 Tôi chưa có dữ liệu chính xác cho câu hỏi này.\n\n"
+                      . "Mình đã ghi nhận lại câu hỏi để quản trị viên cập nhật thêm!\n\n"
+                      . "💡 Bạn có thể hỏi nhanh về:\n"
+                      . "• \"Phòng trống\" · \"Giá phòng\"\n"
+                      . "• \"Tiền tháng này\" · \"Hợp đồng của tôi\"\n"
+                      . "• \"Đơn giá điện nước\" · \"Nội quy\"\n"
+                      . "• \"Giúp\" — Xem tất cả các câu hỏi hỗ trợ";
+
+        $this->saveHistoryTurn($db, 'user', $message);
+        $this->saveHistoryTurn($db, 'assistant', $defaultReply);
+        return $defaultReply;
+    }
+
+    private function hasAnyLlmKey(): bool
+    {
+        return (defined('GEMINI_API_KEY') && GEMINI_API_KEY !== '' && !str_starts_with(GEMINI_API_KEY, 'AIzaSy...'))
+            || (defined('CLAUDE_API_KEY') && CLAUDE_API_KEY !== '' && !str_starts_with(CLAUDE_API_KEY, 'sk-ant-xxx'))
+            || (defined('OPENAI_API_KEY') && OPENAI_API_KEY !== '' && !str_starts_with(OPENAI_API_KEY, 'sk-xxx'));
+    }
+
+    // ═══════════════════════════════════════════════════
+    //  TẦNG 1: LOCAL AI — Xử lý các câu có dữ liệu chính xác
+    // ═══════════════════════════════════════════════════
+    private function localAI(PDO $db, string $message, string $normMsg): ?string
+    {
         $vaiTro    = $_SESSION['vai_tro']  ?? 'user';
         $accountId = (int)($_SESSION['user_id'] ?? 0);
         $hoTen     = $_SESSION['ho_ten']   ?? $_SESSION['user'] ?? 'bạn';
         $isAdmin   = in_array($vaiTro, ['quan_ly', 'chu_tro'], true);
-
-        // Lấy thông tin phòng của user đang đăng nhập
-        $myInfo = null;
-        if ($accountId && $vaiTro === 'user') {
-            $s = $db->prepare("
-                SELECT nt.*, hd.id AS hop_dong_id, hd.trang_thai AS hd_tt,
-                       hd.ngay_bat_dau, hd.ngay_ket_thuc, hd.tien_coc,
-                       p.so_phong, p.id AS phong_id, p.gia,
-                       k.ten_khu, k.dia_chi AS dia_chi_khu
-                FROM nguoi_thue nt
-                LEFT JOIN hop_dong hd ON hd.nguoi_thue_id = nt.id AND hd.trang_thai = 'hieu_luc'
-                LEFT JOIN phong p ON hd.phong_id = p.id
-                LEFT JOIN khu_tro k ON p.khu_id = k.id
-                WHERE nt.account_id = ?
-            ");
-            $s->execute([$accountId]);
-            $myInfo = $s->fetch();
-        }
-
-        // ═══════════════════════════════════════════════════
-        //  TẦNG 0: TÌM TRONG KHO KIẾN THỨC ĐÃ HỌC
-        // ═══════════════════════════════════════════════════
-        $learnedReply = $this->searchKnowledge($db, $msg);
-        if ($learnedReply !== null) {
-            return $learnedReply;
-        }
+        $myInfo    = $this->getMyInfo($db, $accountId, $vaiTro);
 
         // ═══ CHÀO HỎI ═══
-        if ($this->match($msg, ['xin chào','hello','chào bạn','hey','alo','chào ai'])) {
-            return "Xin chào $hoTen! 👋\nTôi là trợ lý AI của RoomManager.\n\nTôi có thể giúp bạn:\n• Tra cứu hóa đơn, hợp đồng\n• Thông tin phòng, khu trọ\n• Nội quy, dịch vụ\n• Và nhiều hơn nữa...\n\nGõ \"giúp\" để xem danh sách lệnh nhé!";
+        if ($this->match($normMsg, ['xin chao', 'hello', 'chao ban', 'hey', 'alo', 'chao ai', 'hi'])) {
+            return "Xin chào $hoTen! 👋\nTôi là trợ lý AI của RoomManager.\n\nTôi có thể giúp bạn:\n• Tra cứu hóa đơn, hợp đồng\n• Thông tin phòng, khu trọ\n• Nội quy, dịch vụ, đơn giá\n• Và nhiều câu hỏi khác...\n\nGõ \"giúp\" để xem danh sách gợi ý nhé!";
         }
 
         // ═══ CẢM ƠN ═══
-        if ($this->match($msg, ['cảm ơn','cam on','thanks','thank','ok bạn','oke'])) {
-            return "Không có gì $hoTen! 😊 Nếu cần hỗ trợ thêm cứ hỏi mình nhé.";
+        if ($this->match($normMsg, ['cam on', 'thanks', 'thank you', 'ok ban', 'oke', 'cam on nhe'])) {
+            return "Không có gì $hoTen! 😊 Nếu cần hỗ trợ thêm cứ nhắn mình nhé.";
         }
 
-        // ═══════════════════════════════════════════════════
-        //  NHÓM 1: NGƯỜI THUÊ HỎI VỀ PHÒNG / HĐ CỦA MÌNH
-        // ═══════════════════════════════════════════════════
-
-        // Tiền phòng tháng này của tôi
-        if ($this->match($msg, ['tiền phòng tôi','tiền tháng này','tien thang nay','hóa đơn của tôi','hoa don cua toi','hóa đơn tháng','hoa don thang','tiền tháng tôi','tien thang toi','tôi nợ','toi no','tôi chưa đóng','toi chua dong','tổng chi phí','tong chi phi','chi phí tháng','chi phi thang','tổng tiền tháng','tong tien thang','tôi phải đóng','toi phai dong','bao nhiêu tiền','bao nhieu tien','tháng này bao nhiêu','thang nay bao nhieu','chi phí của tôi','chi phi cua toi'])) {
+        // ═══ TIỀN PHÒNG / HÓA ĐƠN CỦA TÔI (NGƯỜI THUÊ) ═══
+        if ($this->match($normMsg, [
+            'tien phong toi', 'tien thang nay', 'hoa don cua toi', 'hoa don thang',
+            'tien thang toi', 'toi no', 'toi chua dong', 'tong chi phi',
+            'chi phi thang', 'tong tien thang', 'toi phai dong', 'bao nhieu tien',
+            'thang nay bao nhieu', 'chi phi cua toi', 'tien dien nuoc toi'
+        ])) {
             if (!$myInfo || empty($myInfo['phong_id'])) {
-                return "Bạn chưa được liên kết với phòng nào. Vui lòng liên hệ quản lý.";
+                return "Bạn chưa được liên kết với phòng nào. Vui lòng liên hệ quản lý để kiểm tra hợp đồng.";
             }
             $thang = (int)date('m'); $nam = (int)date('Y');
             $s = $db->prepare("SELECT * FROM hoa_don WHERE phong_id=? AND thang=? AND nam=? LIMIT 1");
             $s->execute([$myInfo['phong_id'], $thang, $nam]);
-            $hd = $s->fetch();
-            if (!$hd) return "📄 Chưa có hóa đơn tháng $thang/$nam cho phòng {$myInfo['so_phong']}. Liên hệ quản lý để biết thêm.";
+            $hd = $s->fetch(PDO::FETCH_ASSOC);
+            if (!$hd) return "📄 Chưa có hóa đơn tháng $thang/$nam cho phòng {$myInfo['so_phong']}. Quản lý sẽ chốt và gửi hóa đơn sớm.";
             $tt = $hd['trang_thai'] === 'da_tt' ? '✅ Đã thanh toán' : '❌ Chưa thanh toán';
             return "🧾 Hóa đơn tháng $thang/$nam — Phòng {$myInfo['so_phong']}:\n\n"
                  . "• Tiền phòng: " . number_format($hd['tien_phong']) . "đ\n"
                  . "• Tiền điện (" . $hd['chi_so_dien_cu'] . "→" . $hd['chi_so_dien_moi'] . " kWh): " . number_format($hd['tien_dien']) . "đ\n"
                  . "• Tiền nước (" . $hd['chi_so_nuoc_cu'] . "→" . $hd['chi_so_nuoc_moi'] . " m³): " . number_format($hd['tien_nuoc']) . "đ\n"
                  . "━━━━━━━━━━━━━━\n"
-                 . "💰 Tổng: " . number_format($hd['tong_tien']) . "đ\n"
+                 . "💰 Tổng cộng: " . number_format($hd['tong_tien']) . "đ\n"
                  . "Trạng thái: $tt";
         }
 
-        // Hợp đồng của tôi còn bao lâu
-        if ($this->match($msg, ['hợp đồng của tôi','hd của tôi','còn bao lâu','hết hạn chưa','ngày hết hạn','hạn hợp đồng'])) {
+        // ═══ HỢP ĐỒNG CỦA TÔI ═══
+        if ($this->match($normMsg, ['hop dong cua toi', 'hd cua toi', 'con bao lau', 'het han chua', 'ngay het han', 'han hop dong', 'thoi han hop dong'])) {
             if (!$myInfo || empty($myInfo['hop_dong_id'])) {
                 return "Bạn hiện không có hợp đồng hiệu lực. Liên hệ quản lý để ký hợp đồng mới.";
             }
@@ -125,11 +189,11 @@ class AiController
                      ? "• Còn lại: $diff ngày\n"
                      : "• Đã quá hạn " . abs($diff) . " ngày!\n")
                  . "• Tiền cọc: " . number_format($myInfo['tien_coc']) . "đ\n\n"
-                 . ($diff <= 30 && $diff > 0 ? "⚠ Sắp hết hạn! Liên hệ quản lý để gia hạn." : "");
+                 . ($diff <= 30 && $diff > 0 ? "⚠ Sắp hết hạn! Liên hệ quản lý để làm thủ tục gia hạn." : "");
         }
 
-        // Phòng tôi đang ở
-        if ($this->match($msg, ['phòng tôi','phòng của tôi','tôi ở phòng','tôi đang thuê','số phòng của tôi','số phòng hiện tại','phòng số mấy','tôi ở phòng nào','phòng tôi là','mình ở phòng'])) {
+        // ═══ PHÒNG TÔI ĐANG Ở ═══
+        if ($this->match($normMsg, ['phong toi', 'phong cua toi', 'toi o phong', 'toi dang thue', 'so phong cua toi', 'so phong hien tai', 'phong so may', 'toi o phong nao', 'phong toi la', 'minh o phong'])) {
             if (!$myInfo || empty($myInfo['so_phong'])) {
                 return "Bạn chưa được liên kết với phòng nào trong hệ thống.";
             }
@@ -137,18 +201,19 @@ class AiController
                  . "• Số phòng: " . $myInfo['so_phong'] . "\n"
                  . "• Khu: " . ($myInfo['ten_khu'] ?? '—') . "\n"
                  . "• Giá thuê: " . number_format($myInfo['gia']) . "đ/tháng\n"
+                 . (!empty($myInfo['dien_tich']) ? "• Diện tích: {$myInfo['dien_tich']} m²\n" : "")
                  . "• Địa chỉ: " . ($myInfo['dia_chi_khu'] ?? '—');
         }
 
-        // Xe của tôi
-        if ($this->match($msg, ['xe của tôi','xe tôi đăng ký','biển số xe tôi'])) {
+        // ═══ XE CỦA TÔI ═══
+        if ($this->match($normMsg, ['xe cua toi', 'xe toi dang ky', 'bien so xe toi', 'xe toi'])) {
             if (!$myInfo || empty($myInfo['hop_dong_id'])) {
                 return "Bạn chưa có hợp đồng hiệu lực nên chưa có xe đăng ký.";
             }
             $s = $db->prepare("SELECT * FROM xe WHERE hop_dong_id=?");
             $s->execute([$myInfo['hop_dong_id']]);
-            $xeList = $s->fetchAll();
-            if (empty($xeList)) return "🚗 Bạn chưa đăng ký xe nào. Liên hệ quản lý để đăng ký.";
+            $xeList = $s->fetchAll(PDO::FETCH_ASSOC);
+            if (empty($xeList)) return "🚗 Bạn chưa đăng ký xe nào. Hãy liên hệ quản lý để thêm xe vào phòng.";
             $result = "🚗 Xe của bạn đang đăng ký:\n\n";
             $loaiLabel = ['xe_may'=>'Xe máy','xe_dien'=>'Xe điện','xe_dap'=>'Xe đạp'];
             foreach ($xeList as $x) {
@@ -160,30 +225,27 @@ class AiController
             return $result;
         }
 
-        // ═══════════════════════════════════════════════════
-        //  NHÓM 2: DỊCH VỤ & TIỆN ÍCH
-        // ═══════════════════════════════════════════════════
-
-        if ($this->match($msg, ['wifi','mật khẩu wifi','pass wifi','password wifi','internet'])) {
-            return "📶 Thông tin Wifi:\n\n• Wifi miễn phí trong khuôn viên khu trọ\n• Phí: 150.000đ/phòng/tháng (gộp trong hóa đơn)\n• Mật khẩu: Liên hệ quản lý để được cung cấp\n📞 " . $this->getSdtQuanLy($db);
+        // ═══ DỊCH VỤ, TIỆN ÍCH, WIFI ═══
+        if ($this->match($normMsg, ['wifi', 'mat khau wifi', 'pass wifi', 'password wifi', 'internet'])) {
+            return "📶 Thông tin Wifi:\n\n• Mạng phủ sóng toàn bộ khuôn viên khu trọ\n• Phí dịch vụ: 150.000đ/phòng/tháng (đã gồm wifi, rác, vệ sinh)\n• Mật khẩu: Vui lòng xem bảng tin hành lang hoặc liên hệ quản lý\n📞 " . $this->getSdtQuanLy($db);
         }
 
-        if ($this->match($msg, ['phí dịch vụ','phí wifi','phí rác','phí vệ sinh','dịch vụ'])) {
-            return "💡 Phí dịch vụ hàng tháng:\n\n• Wifi + Rác + Vệ sinh: 150.000đ/phòng\n• Giữ xe: 100.000đ/xe/tháng\n\nĐã bao gồm trong hóa đơn hàng tháng.";
+        if ($this->match($normMsg, ['phi dich vu', 'phi wifi', 'phi rac', 'phi ve sinh', 'dich vu'])) {
+            return "💡 Phí dịch vụ hàng tháng:\n\n• Wifi + Rác + Vệ sinh chung: 150.000đ/phòng/tháng\n• Giữ xe: 100.000đ/xe/tháng\n\nCác khoản phí này được tổng hợp minh bạch trong hóa đơn hàng tháng.";
         }
 
-        if ($this->match($msg, ['giờ đóng cổng','đóng cổng','mở cổng','giờ cổng','ra vào'])) {
-            return "🚪 Giờ ra vào:\n\n• Cổng mở: 05:00 — 23:00\n• Sau 23h dùng khóa vân tay cổng chính\n• Cần thêm thông tin: Liên hệ quản lý\n📞 " . $this->getSdtQuanLy($db);
+        if ($this->match($normMsg, ['gio dong cong', 'dong cong', 'mo cong', 'gio cong', 'ra vao', 'khoa cong'])) {
+            return "🚪 Giờ giấc ra vào:\n\n• Cổng chính mở: 05:00 — 23:00 hàng ngày\n• Sau 23h: Cổng tự động khóa, cư dân sử dụng khóa vân tay cửa phụ để ra vào\n• Đảm bảo khép cổng cẩn thận sau khi đi qua.\n📞 " . $this->getSdtQuanLy($db);
         }
 
-        if ($this->match($msg, ['liên hệ','số điện thoại quản lý','sdt quản lý','gọi cho quản lý','contact','liên lạc'])) {
-            $ql = $db->query("SELECT ho_ten, sdt, email FROM account WHERE vai_tro IN ('quan_ly','chu_tro') LIMIT 1")->fetch();
+        if ($this->match($normMsg, ['lien he', 'so dien thoai quan ly', 'sdt quan ly', 'goi cho quan ly', 'contact', 'lien lac'])) {
+            $ql = $db->query("SELECT ho_ten, sdt, email FROM account WHERE vai_tro IN ('quan_ly','chu_tro') LIMIT 1")->fetch(PDO::FETCH_ASSOC);
             if (!$ql) return "Vui lòng liên hệ trực tiếp với quản lý khu trọ.";
-            return "📞 Thông tin liên hệ quản lý:\n\n• Họ tên: {$ql['ho_ten']}\n• SĐT: {$ql['sdt']}\n• Email: " . ($ql['email'] ?? '—') . "\n\nLiên hệ trong giờ hành chính: 7h–21h30.";
+            return "📞 Thông tin liên hệ quản lý:\n\n• Họ tên: {$ql['ho_ten']}\n• SĐT: {$ql['sdt']}\n• Email: " . ($ql['email'] ?? '—') . "\n\nGiờ làm việc: 7h00 – 21h30 hàng ngày.";
         }
 
-        if ($this->match($msg, ['địa chỉ','dia chi','khu trọ ở đâu','ở đâu','địa điểm'])) {
-            $rows = $db->query("SELECT ten_khu, dia_chi FROM khu_tro ORDER BY id")->fetchAll();
+        if ($this->match($normMsg, ['dia chi', 'khu tro o dau', 'o dau', 'dia diem'])) {
+            $rows = $db->query("SELECT ten_khu, dia_chi FROM khu_tro ORDER BY id")->fetchAll(PDO::FETCH_ASSOC);
             if (empty($rows)) return "Vui lòng liên hệ quản lý để biết địa chỉ khu trọ.";
             $result = "📍 Địa chỉ khu trọ:\n\n";
             foreach ($rows as $r) {
@@ -192,48 +254,41 @@ class AiController
             return $result;
         }
 
-        // ═══════════════════════════════════════════════════
-        //  NHÓM 3: QUY TRÌNH THUÊ / TRẢ PHÒNG / CỌC
-        // ═══════════════════════════════════════════════════
-
-        if ($this->match($msg, ['thuê phòng','đặt phòng','quy trình thuê','muốn thuê','cách thuê'])) {
-            return "📋 Quy trình thuê phòng:\n\n1. Liên hệ quản lý xem phòng trống\n2. Đặt cọc giữ phòng\n3. Ký hợp đồng + cung cấp CCCD\n4. Đóng tiền tháng đầu\n5. Nhận chìa khóa & mã vân tay\n\n📞 " . $this->getSdtQuanLy($db);
+        // ═══ QUY TRÌNH THUÊ, TRẢ, CỌC ═══
+        if ($this->match($normMsg, ['thue phong', 'dat phong', 'quy trinh thue', 'muon thue', 'cach thue'])) {
+            return "📋 Quy trình thuê phòng:\n\n1. Xem phòng thực tế hoặc qua ảnh/video\n2. Đặt cọc giữ phòng (thường 1 tháng tiền phòng)\n3. Ký hợp đồng thuê và cung cấp CCCD đăng ký tạm trú\n4. Thanh toán tiền phòng tháng đầu\n5. Bàn giao chìa khóa & đăng ký vân tay\n\n📞 " . $this->getSdtQuanLy($db);
         }
 
-        if ($this->match($msg, ['trả phòng','dọn ra','chuyển đi','ngưng hợp đồng','hủy hợp đồng'])) {
-            return "📦 Quy trình trả phòng:\n\n• Báo trước tối thiểu 30 ngày (từ ngày 1-5 hàng tháng)\n• Dọn dẹp phòng sạch sẽ trước khi bàn giao\n• Thanh toán hết điện, nước, các chi phí phát sinh\n• Nhận lại tiền cọc (nếu không vi phạm)\n\n⚠ Không báo trước hoặc dọn đi trước hạn = mất cọc.";
+        if ($this->match($normMsg, ['tra phong', 'don ra', 'chuyen di', 'ngung hop dong', 'huy hop dong'])) {
+            return "📦 Quy trình trả phòng:\n\n• Báo trước cho quản lý tối thiểu 30 ngày\n• Dọn dẹp vệ sinh phòng sạch sẽ trước khi bàn giao\n• Chốt chỉ số điện nước và thanh toán các khoản còn lại\n• Nghiệm thu hiện trạng và nhận lại tiền cọc\n\n⚠ Chú ý: Trả phòng đột xuất không báo trước sẽ không được hoàn cọc theo hợp đồng.";
         }
 
-        if ($this->match($msg, ['tiền cọc','cọc','đặt cọc','hoàn cọc','lấy lại cọc'])) {
+        if ($this->match($normMsg, ['tien coc', 'coc', 'dat coc', 'hoan coc', 'lay lai coc'])) {
             if ($myInfo && !empty($myInfo['tien_coc'])) {
                 return "💰 Tiền cọc phòng {$myInfo['so_phong']} của bạn: " . number_format($myInfo['tien_coc']) . "đ\n\n"
-                     . "Điều kiện hoàn cọc:\n• Báo trả phòng đúng quy định (trước 30 ngày)\n• Không vi phạm hợp đồng\n• Thanh toán đầy đủ các khoản phí\n• Phòng sạch sẽ khi bàn giao";
+                     . "Điều kiện hoàn cọc khi trả phòng:\n• Báo trước tối thiểu 30 ngày\n• Không vi phạm hợp đồng hoặc hư hỏng tài sản\n• Hoàn tất các hóa đơn điện nước.";
             }
-            return "💰 Tiền cọc:\n\n• Thường bằng 1 tháng tiền phòng\n• Hoàn lại khi trả phòng đúng quy định và không vi phạm\n• Liên hệ quản lý để biết mức cọc cụ thể\n📞 " . $this->getSdtQuanLy($db);
+            return "💰 Tiền cọc phòng:\n\n• Mức cọc: Bằng 1 tháng tiền thuê phòng\n• Tiền cọc được hoàn lại 100% khi kết thúc hợp đồng đúng hạn và bàn giao phòng nguyên vẹn.\n📞 " . $this->getSdtQuanLy($db);
         }
 
-        if ($this->match($msg, ['thanh toán','đóng tiền','trả tiền','cách đóng','chuyển khoản','qr'])) {
-            $ql = $db->query("SELECT * FROM account WHERE vai_tro IN ('quan_ly','chu_tro') LIMIT 1")->fetch();
-            return "💳 Cách thanh toán tiền phòng:\n\n1. Tiền mặt: Gặp trực tiếp quản lý\n2. Chuyển khoản: Quét QR Banking trong trang hóa đơn\n3. MoMo hoặc VNPay: Chọn đúng tab QR và nhập đúng số tiền, nội dung\n4. Thời hạn: Từ ngày 01-05 hàng tháng\n\n⚠ Đóng trễ sau ngày 5 có thể bị nhắc nhở.\n📞 " . $this->getSdtQuanLy($db);
+        if ($this->match($normMsg, ['thanh toan', 'dong tien', 'tra tien', 'cach dong', 'chuyen khoan', 'qr'])) {
+            return "💳 Phương thức thanh toán tiền phòng:\n\n1. Chuyển khoản ngân hàng: Quét mã VietQR trên trang Hóa đơn\n2. Ví điện tử: MoMo hoặc VNPay\n3. Tiền mặt: Đóng trực tiếp cho quản lý\n\n📅 Thời hạn: Từ mùng 1 đến mùng 5 hàng tháng.\n📞 " . $this->getSdtQuanLy($db);
         }
 
-        // ═══════════════════════════════════════════════════
-        //  NHÓM 4: XE / GỬI XE (ADMIN & USER)
-        // ═══════════════════════════════════════════════════
-
-        if ($this->match($msg, ['gửi xe','bãi xe','phí xe','đăng ký xe','thông tin xe','xe máy','xe đạp','xe điện','danh sách xe','biển số'])) {
+        // ═══ DANH SÁCH XE (QUẢN LÝ / NGƯỜI THUÊ) ═══
+        if ($this->match($normMsg, ['gui xe', 'bai xe', 'phi xe', 'dang ky xe', 'thong tin xe', 'danh sach xe', 'bien so'])) {
+            if ($vaiTro === 'user') {
+                return "🚗 Thông tin gửi xe:\n\n• Phí giữ xe: 100.000đ/xe/tháng\n• Bãi xe có camera an ninh 24/7\n• Đăng ký xe mới: Liên hệ quản lý\n• Xem xe của bạn: Nhắn \"xe của tôi\"\n📞 " . $this->getSdtQuanLy($db);
+            }
             $rows = $db->query("
                 SELECT x.bien_so, x.loai_xe, x.mau_sac, p.so_phong, k.ten_khu
                 FROM xe x
                 JOIN phong p ON x.phong_id = p.id
                 LEFT JOIN khu_tro k ON p.khu_id = k.id
                 ORDER BY p.so_phong
-            ")->fetchAll();
+            ")->fetchAll(PDO::FETCH_ASSOC);
             $loaiLabel = ['xe_may'=>'Xe máy','xe_dien'=>'Xe điện','xe_dap'=>'Xe đạp'];
-            if ($vaiTro === 'user') {
-                return "🚗 Thông tin gửi xe:\n\n• Phí giữ xe: 100.000đ/xe/tháng\n• Bãi xe có camera an ninh\n• Đăng ký xe: Liên hệ quản lý khi ký HĐ\n• Hỏi xe của bạn: Nhắn \"xe của tôi\"\n📞 " . $this->getSdtQuanLy($db);
-            }
-            if (empty($rows)) return "Chưa có xe nào đăng ký.";
+            if (empty($rows)) return "Chưa có xe nào được đăng ký.";
             $result = "🚗 Danh sách xe đang đăng ký: " . count($rows) . " xe\n\n";
             foreach ($rows as $x) {
                 $result .= "• [{$x['so_phong']}] {$x['bien_so']} — " . ($loaiLabel[$x['loai_xe']] ?? $x['loai_xe']);
@@ -244,14 +299,11 @@ class AiController
             return $result;
         }
 
-        // ═══════════════════════════════════════════════════
-        //  NHÓM 5: PHÒNG (ADMIN & USER)
-        // ═══════════════════════════════════════════════════
-
-        if ($this->match($msg, ['phòng trống','phong trong','còn trống','con trong','phòng nào trống'])) {
-            $rows = $db->query("SELECT p.so_phong, p.gia, p.dien_tich, p.so_nguoi, k.ten_khu FROM phong p LEFT JOIN khu_tro k ON p.khu_id=k.id WHERE p.trang_thai='trong' ORDER BY p.so_phong")->fetchAll();
-            if (empty($rows)) return "Hiện tại không có phòng trống nào. Liên hệ quản lý để đặt tên vào danh sách chờ.\n📞 " . $this->getSdtQuanLy($db);
-            $result = "🏠 Có " . count($rows) . " phòng trống:\n\n";
+        // ═══ PHÒNG TRỐNG ═══
+        if ($this->match($normMsg, ['phong trong', 'con trong', 'phong nao trong', 'tim phong trong'])) {
+            $rows = $db->query("SELECT p.so_phong, p.gia, p.dien_tich, p.so_nguoi, k.ten_khu FROM phong p LEFT JOIN khu_tro k ON p.khu_id=k.id WHERE p.trang_thai='trong' ORDER BY p.so_phong")->fetchAll(PDO::FETCH_ASSOC);
+            if (empty($rows)) return "Hiện tại khu trọ đã hết phòng trống. Bạn có thể để lại thông tin để quản lý liên hệ khi có người trả phòng.\n📞 " . $this->getSdtQuanLy($db);
+            $result = "🏠 Hiện có " . count($rows) . " phòng trống:\n\n";
             foreach ($rows as $r) {
                 $result .= "• Phòng {$r['so_phong']}";
                 if ($r['ten_khu']) $result .= " ({$r['ten_khu']})";
@@ -263,62 +315,53 @@ class AiController
             return $result;
         }
 
-        if ($this->match($msg, ['tổng phòng','bao nhiêu phòng','mấy phòng','tong phong','thống kê phòng'])) {
-            $stats = $db->query("SELECT trang_thai, COUNT(*) as sl FROM phong GROUP BY trang_thai")->fetchAll();
-            $total = 0; $detail = [];
-            $labels = ['trong'=>'🟢 Trống','dang_thue'=>'🔵 Đang thuê','bao_tri'=>'🟡 Bảo trì'];
-            foreach ($stats as $s) { $total += $s['sl']; $detail[] = ($labels[$s['trang_thai']] ?? $s['trang_thai']) . ": {$s['sl']}"; }
-            return "🏠 Tổng cộng $total phòng:\n• " . implode("\n• ", $detail);
-        }
-
-        if ($this->match($msg, ['giá phòng','gia phong','bảng giá','bang gia','giá thuê tất cả'])) {
-            $rows = $db->query("SELECT so_phong, gia, trang_thai FROM phong ORDER BY gia")->fetchAll();
+        // ═══ GIÁ PHÒNG TỔNG QUAN ═══
+        if ($this->match($normMsg, ['gia phong', 'bang gia', 'gia thue tat ca'])) {
+            $rows = $db->query("SELECT so_phong, gia, trang_thai FROM phong ORDER BY gia")->fetchAll(PDO::FETCH_ASSOC);
             if (empty($rows)) return "Chưa có phòng nào trong hệ thống.";
             $result = "💰 Bảng giá phòng:\n\n";
             foreach ($rows as $r) {
                 $tt = $r['trang_thai'] === 'trong' ? '🟢' : ($r['trang_thai'] === 'dang_thue' ? '🔵' : '🟡');
-                $result .= "$tt {$r['so_phong']}: " . number_format($r['gia']) . "đ/tháng\n";
+                $result .= "$tt Phòng {$r['so_phong']}: " . number_format($r['gia']) . "đ/tháng\n";
             }
-            $result .= "\n🟢 Trống · 🔵 Đang thuê · 🟡 Bảo trì";
+            $result .= "\n🟢 Còn trống · 🔵 Đang thuê · 🟡 Bảo trì";
             return $result;
         }
 
-        if ($this->match($msg, ['phòng bảo trì','bao tri','đang sửa','phòng hỏng'])) {
-            $rows = $db->query("SELECT p.so_phong, k.ten_khu FROM phong p LEFT JOIN khu_tro k ON p.khu_id=k.id WHERE p.trang_thai='bao_tri'")->fetchAll();
-            if (empty($rows)) return "🟢 Không có phòng nào đang bảo trì.";
-            $result = "🟡 Phòng đang bảo trì: " . count($rows) . " phòng\n\n";
+        // ═══ PHÒNG BẢO TRÌ ═══
+        if ($this->match($normMsg, ['phong bao tri', 'bao tri', 'dang sua', 'phong hong'])) {
+            $rows = $db->query("SELECT p.so_phong, k.ten_khu FROM phong p LEFT JOIN khu_tro k ON p.khu_id=k.id WHERE p.trang_thai='bao_tri'")->fetchAll(PDO::FETCH_ASSOC);
+            if (empty($rows)) return "🟢 Tuyệt vời! Hiện không có phòng nào đang phải bảo trì.";
+            $result = "🟡 Phòng đang bảo trì (" . count($rows) . " phòng):\n\n";
             foreach ($rows as $r) { $result .= "• Phòng {$r['so_phong']}" . ($r['ten_khu'] ? " ({$r['ten_khu']})" : "") . "\n"; }
             return $result;
         }
 
-        // Thông tin phòng cụ thể
-        if (preg_match('/ph[oòóô]ng\s*([A-Za-z]?\d+)/iu', $msg, $m)) {
+        // ═══ TÌM PHÒNG CỤ THỂ (ví dụ "phòng 101", "phong a102") ═══
+        if (preg_match('/phong\s*([a-z]?\d+)/i', $normMsg, $m)) {
             $soPhong = strtoupper($m[1]);
             $s = $db->prepare("SELECT p.*, k.ten_khu FROM phong p LEFT JOIN khu_tro k ON p.khu_id=k.id WHERE UPPER(p.so_phong)=?");
             $s->execute([$soPhong]);
-            $p = $s->fetch();
+            $p = $s->fetch(PDO::FETCH_ASSOC);
             if ($p) {
                 $tt = ['trong'=>'🟢 Còn trống','dang_thue'=>'🔵 Đang thuê','bao_tri'=>'🟡 Bảo trì'];
-                return "🏠 Phòng {$p['so_phong']}:\n"
+                return "🏠 Thông tin Phòng {$p['so_phong']}:\n"
                      . "• Khu: " . ($p['ten_khu'] ?? '—') . "\n"
-                     . "• Giá: " . number_format($p['gia']) . "đ/tháng\n"
+                     . "• Giá thuê: " . number_format($p['gia']) . "đ/tháng\n"
                      . "• Diện tích: " . ($p['dien_tich'] ?: '—') . " m²\n"
                      . "• Sức chứa: {$p['so_nguoi']} người\n"
                      . "• Trạng thái: " . ($tt[$p['trang_thai']] ?? $p['trang_thai']) . "\n"
-                     . ($p['mo_ta'] ? "• Mô tả: {$p['mo_ta']}" : "");
+                     . ($p['mo_ta'] ? "• Tiện ích: {$p['mo_ta']}" : "");
             }
         }
 
-        // ═══════════════════════════════════════════════════
-        //  NHÓM 6: HÓA ĐƠN / CÔNG NỢ (ADMIN)
-        // ═══════════════════════════════════════════════════
-
-        if ($this->match($msg, ['công nợ','cong no','chưa thanh toán','chua thanh toan','phòng nào chưa đóng','ai chưa đóng tiền'])) {
+        // ═══ CÔNG NỢ (DÀNH CHO QUẢN LÝ) ═══
+        if ($this->match($normMsg, ['cong no', 'chua thanh toan', 'phong nao chua dong', 'ai chua dong tien'])) {
             if (!$isAdmin) {
-                return '🔒 Chức năng này chỉ dành cho quản lý.';
+                return '🔒 Thông tin công nợ toàn khu chỉ dành cho quản lý xem.';
             }
-            $rows = $db->query("SELECT hd.*, p.so_phong, nt.ho_ten FROM hoa_don hd JOIN phong p ON hd.phong_id=p.id LEFT JOIN hop_dong hopd ON hopd.phong_id=p.id AND hopd.trang_thai='hieu_luc' LEFT JOIN nguoi_thue nt ON nt.id=hopd.nguoi_thue_id WHERE hd.trang_thai='chua_tt' ORDER BY hd.nam DESC, hd.thang DESC")->fetchAll();
-            if (empty($rows)) return "✅ Không có công nợ! Tất cả hóa đơn đã được thanh toán.";
+            $rows = $db->query("SELECT hd.*, p.so_phong, nt.ho_ten FROM hoa_don hd JOIN phong p ON hd.phong_id=p.id LEFT JOIN hop_dong hopd ON hopd.phong_id=p.id AND hopd.trang_thai='hieu_luc' LEFT JOIN nguoi_thue nt ON nt.id=hopd.nguoi_thue_id WHERE hd.trang_thai='chua_tt' ORDER BY hd.nam DESC, hd.thang DESC")->fetchAll(PDO::FETCH_ASSOC);
+            if (empty($rows)) return "✅ Tất cả các phòng đã thanh toán đầy đủ hóa đơn.";
             $total = 0;
             $result = "⚠ Có " . count($rows) . " hóa đơn chưa thanh toán:\n\n";
             foreach ($rows as $r) {
@@ -327,39 +370,18 @@ class AiController
                 $result .= " — T{$r['thang']}/{$r['nam']}: " . number_format($r['tong_tien']) . "đ\n";
                 $total += $r['tong_tien'];
             }
-            $result .= "\n💰 Tổng nợ: " . number_format($total) . "đ";
+            $result .= "\n💰 Tổng dư nợ: " . number_format($total) . "đ";
             return $result;
         }
 
-        if ($this->match($msg, ['hóa đơn','hoa don','tiền tháng','tien thang','hóa đơn tháng này'])) {
+        // ═══ HỢP ĐỒNG SẮP HẾT HẠN (QUẢN LÝ) ═══
+        if ($this->match($normMsg, ['sap het han', 'hop dong het han', 'het han 30', 'het han thang nay'])) {
             if (!$isAdmin) {
                 return '🔒 Chức năng này chỉ dành cho quản lý.';
             }
-            $thang = (int)date('m'); $nam = (int)date('Y');
-            $s = $db->prepare("SELECT hd.*, p.so_phong FROM hoa_don hd JOIN phong p ON hd.phong_id=p.id WHERE hd.thang=? AND hd.nam=? ORDER BY p.so_phong");
-            $s->execute([$thang, $nam]);
-            $list = $s->fetchAll();
-            if (empty($list)) return "📄 Chưa có hóa đơn tháng $thang/$nam.";
-            $paid = count(array_filter($list, fn($x) => $x['trang_thai'] === 'da_tt'));
-            $result = "📄 Hóa đơn tháng $thang/$nam: " . count($list) . " phòng ($paid đã TT, " . (count($list)-$paid) . " chưa TT)\n\n";
-            foreach ($list as $r) {
-                $icon = $r['trang_thai'] === 'da_tt' ? '✅' : '❌';
-                $result .= "$icon {$r['so_phong']}: " . number_format($r['tong_tien']) . "đ\n";
-            }
-            return $result;
-        }
-
-        // ═══════════════════════════════════════════════════
-        //  NHÓM 7: HỢP ĐỒNG (ADMIN)
-        // ═══════════════════════════════════════════════════
-
-        if ($this->match($msg, ['sắp hết hạn','sap het han','hợp đồng hết hạn','hết hạn 30','hết hạn tháng này'])) {
-            if (!$isAdmin) {
-                return '🔒 Chức năng này chỉ dành cho quản lý.';
-            }
-            $rows = $db->query("SELECT hd.*, p.so_phong, nt.ho_ten, nt.sdt FROM hop_dong hd JOIN phong p ON hd.phong_id=p.id JOIN nguoi_thue nt ON hd.nguoi_thue_id=nt.id WHERE hd.trang_thai='hieu_luc' AND hd.ngay_ket_thuc BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 30 DAY) ORDER BY hd.ngay_ket_thuc")->fetchAll();
+            $rows = $db->query("SELECT hd.*, p.so_phong, nt.ho_ten, nt.sdt FROM hop_dong hd JOIN phong p ON hd.phong_id=p.id JOIN nguoi_thue nt ON hd.nguoi_thue_id=nt.id WHERE hd.trang_thai='hieu_luc' AND hd.ngay_ket_thuc BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 30 DAY) ORDER BY hd.ngay_ket_thuc")->fetchAll(PDO::FETCH_ASSOC);
             if (empty($rows)) return "✅ Không có hợp đồng nào sắp hết hạn trong 30 ngày tới.";
-            $result = "⚠ " . count($rows) . " hợp đồng sắp hết hạn:\n\n";
+            $result = "⚠ Có " . count($rows) . " hợp đồng sắp hết hạn:\n\n";
             foreach ($rows as $r) {
                 $days = (int)ceil((strtotime($r['ngay_ket_thuc']) - time()) / 86400);
                 $result .= "• Phòng {$r['so_phong']} — {$r['ho_ten']}";
@@ -369,27 +391,20 @@ class AiController
             return $result;
         }
 
-        // ═══════════════════════════════════════════════════
-        //  NHÓM 8: NGƯỜI THUÊ (ADMIN)
-        // ═══════════════════════════════════════════════════
-
-        if ($this->match($msg, ['người thuê','nguoi thue','khách thuê','bao nhiêu người','danh sách người thuê'])) {
+        // ═══ THỐNG KÊ NGƯỜI THUÊ (QUẢN LÝ) ═══
+        if ($this->match($normMsg, ['nguoi thue', 'khach thue', 'bao nhieu nguoi', 'danh sach nguoi thue'])) {
             if (!$isAdmin) {
                 return '🔒 Chức năng này chỉ dành cho quản lý.';
             }
             $total  = (int)$db->query("SELECT COUNT(*) FROM nguoi_thue")->fetchColumn();
             $active = (int)$db->query("SELECT COUNT(DISTINCT nguoi_thue_id) FROM hop_dong WHERE trang_thai='hieu_luc'")->fetchColumn();
-            return "👥 Thống kê người thuê:\n• Tổng hồ sơ: $total\n• Đang có HĐ: $active\n• Không có HĐ: " . ($total - $active);
+            return "👥 Thống kê người thuê:\n• Tổng hồ sơ: $total\n• Đang có hợp đồng: $active\n• Chưa có hợp đồng: " . ($total - $active);
         }
 
-        // ═══════════════════════════════════════════════════
-        //  NHÓM 9: DOANH THU (ADMIN)
-        // ═══════════════════════════════════════════════════
-
-        if ($this->match($msg, ['doanh thu','thu nhập','đã thu','tổng thu','so sánh tháng','doanh thu tháng trước'])) {
+        // ═══ DOANH THU (QUẢN LÝ) ═══
+        if ($this->match($normMsg, ['doanh thu', 'thu nhap', 'da thu', 'tong thu', 'so sanh thang', 'doanh thu thang truoc'])) {
             if (!$isAdmin) {
-                return "🔒 Bạn không có quyền xem thông tin doanh thu.
-Chức năng này chỉ dành cho quản lý.";
+                return "🔒 Bạn không có quyền xem thông tin doanh thu. Chức năng này chỉ dành cho quản trị viên.";
             }
             $thang = (int)date('m'); $nam = (int)date('Y');
             $thangTruoc = $thang === 1 ? 12 : $thang - 1;
@@ -407,30 +422,26 @@ Chức năng này chỉ dành cho quản lý.";
             $chenh = $dtThang - $dtTruoc;
             $icon  = $chenh >= 0 ? '↑' : '↓';
 
-            return "💰 Doanh thu:\n\n"
+            return "💰 Báo cáo doanh thu:\n\n"
                  . "• Tháng $thang/$nam: " . number_format($dtThang) . "đ\n"
                  . "• Tháng $thangTruoc/$namTruoc: " . number_format($dtTruoc) . "đ\n"
                  . "• Chênh lệch: $icon " . number_format(abs($chenh)) . "đ\n"
                  . "━━━━━━━━━━━━━━\n"
-                 . "• Cả năm $nam: " . number_format($dtNam) . "đ";
+                 . "• Lũy kế cả năm $nam: " . number_format($dtNam) . "đ";
         }
 
-        // ═══════════════════════════════════════════════════
-        //  NHÓM 10: ĐƠN GIÁ / KHU TRỌ
-        // ═══════════════════════════════════════════════════
-
-        if ($this->match($msg, ['giá điện','gia dien','giá nước','gia nuoc','đơn giá','don gia','điện bao nhiêu','nước bao nhiêu','tiền điện','tiền nước','tien dien','tien nuoc','điện nước','xem tiền điện','xem tiền nước','chi phí điện','chi phí nước'])) {
-            $dg = $db->query("SELECT * FROM don_gia ORDER BY id DESC LIMIT 1")->fetch();
-            if (!$dg) return "Chưa cài đặt đơn giá. Liên hệ quản lý.";
-            $result = "⚡ Đơn giá hiện tại:\n\n• Điện: " . number_format($dg['gia_dien']) . "đ/kWh\n• Nước: " . number_format($dg['gia_nuoc']) . "đ/m³\n• Wifi + Rác: 150.000đ/phòng/tháng\n• Giữ xe: 100.000đ/xe/tháng";
-            // Nếu user đang thuê phòng, hiện thêm chi phí điện/nước tháng này
+        // ═══ ĐƠN GIÁ ĐIỆN NƯỚC ═══
+        if ($this->match($normMsg, ['gia dien', 'gia nuoc', 'don gia', 'dien bao nhieu', 'nuoc bao nhieu', 'tien dien', 'tien nuoc', 'dien nuoc', 'chi phi dien', 'chi phi nuoc'])) {
+            $dg = $db->query("SELECT * FROM don_gia ORDER BY id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+            if (!$dg) return "Chưa cài đặt đơn giá. Vui lòng liên hệ quản lý.";
+            $result = "⚡ Đơn giá dịch vụ hiện tại:\n\n• Điện sinh hoạt: " . number_format($dg['gia_dien']) . "đ/kWh\n• Nước sinh hoạt: " . number_format($dg['gia_nuoc']) . "đ/m³\n• Dịch vụ chung (Wifi + Rác): 150.000đ/phòng/tháng\n• Giữ xe: 100.000đ/xe/tháng";
             if ($myInfo && !empty($myInfo['phong_id'])) {
                 $thang = (int)date('m'); $nam = (int)date('Y');
                 $s = $db->prepare("SELECT * FROM hoa_don WHERE phong_id=? AND thang=? AND nam=? LIMIT 1");
                 $s->execute([$myInfo['phong_id'], $thang, $nam]);
-                $hd = $s->fetch();
+                $hd = $s->fetch(PDO::FETCH_ASSOC);
                 if ($hd) {
-                    $result .= "\n\n📋 Tháng $thang/$nam — Phòng {$myInfo['so_phong']}:\n"
+                    $result .= "\n\n📋 Tiêu thụ tháng $thang/$nam — Phòng {$myInfo['so_phong']}:\n"
                              . "• Điện (" . $hd['chi_so_dien_cu'] . " → " . $hd['chi_so_dien_moi'] . " kWh): " . number_format($hd['tien_dien']) . "đ\n"
                              . "• Nước (" . $hd['chi_so_nuoc_cu'] . " → " . $hd['chi_so_nuoc_moi'] . " m³): " . number_format($hd['tien_nuoc']) . "đ";
                 }
@@ -438,215 +449,479 @@ Chức năng này chỉ dành cho quản lý.";
             return $result;
         }
 
-        if ($this->match($msg, ['khu trọ','khu tro','mấy khu','may khu','các khu'])) {
-            $rows = $db->query("SELECT k.*, COUNT(p.id) as so_phong, SUM(p.trang_thai='trong') as so_trong FROM khu_tro k LEFT JOIN phong p ON p.khu_id=k.id GROUP BY k.id ORDER BY k.ma_khu")->fetchAll();
-            if (empty($rows)) return "Chưa có khu trọ nào.";
-            $result = "🏘 Danh sách khu trọ:\n\n";
-            foreach ($rows as $r) {
-                $result .= "• {$r['ten_khu']} ({$r['ma_khu']}) — {$r['so_phong']} phòng, {$r['so_trong']} trống";
-                if ($r['dia_chi']) $result .= "\n  📍 {$r['dia_chi']}";
-                $result .= "\n";
-            }
-            return $result;
+        // ═══ NỘI QUY KHU TRỌ ═══
+        if ($this->match($normMsg, ['noi quy', 'quy dinh', 'luat', 'quy tac', 'gio giac'])) {
+            return "📋 Nội quy khu trọ RoomManager:\n\n"
+                 . "1. 🔕 Giữ trật tự, không mở loa lớn sau 21h30\n"
+                 . "2. 🚗 Để xe đúng vị trí vạch kẻ trong nhà xe\n"
+                 . "3. 🧹 Vứt rác đúng nơi quy định, giữ vệ sinh hành lang\n"
+                 . "4. 🐾 Không nuôi thú cưng gây ồn/mùi (trừ khi có giấy đồng ý)\n"
+                 . "5. 🚫 Nghiêm cấm chất kích thích, cờ bạc, tệ nạn\n"
+                 . "6. 📅 Báo trước tối thiểu 30 ngày nếu muốn trả phòng\n"
+                 . "7. 💰 Đóng tiền phòng từ mùng 1 đến mùng 5 hàng tháng\n"
+                 . "8. 📝 Khai báo lưu trú / CCCD đầy đủ theo pháp luật\n"
+                 . "9. 👥 Khách ở lại qua đêm cần đăng ký với quản lý\n"
+                 . "10. 🔧 Tự ý cải tạo phòng phải được chấp thuận trước.";
         }
 
-        // ═══════════════════════════════════════════════════
-        //  NHÓM 11: NỘI QUY
-        // ═══════════════════════════════════════════════════
-
-        if ($this->match($msg, ['nội quy','noi quy','quy định','quy dinh','luật','luat','quy tắc'])) {
-            return "📋 Nội quy khu trọ:\n\n"
-                 . "1. 🔕 Không làm ồn sau 21h30\n"
-                 . "2. 🚗 Để xe đúng nơi quy định, đúng vạch\n"
-                 . "3. 🧹 Giữ vệ sinh khu vực chung\n"
-                 . "4. 🐾 Không nuôi thú cưng (trừ khi được phép)\n"
-                 . "5. 🚫 Không tàng trữ chất cấm, cờ bạc\n"
-                 . "6. 📅 Báo trước 30 ngày nếu muốn trả phòng\n"
-                 . "7. 💰 Đóng tiền phòng từ ngày 1-5 hàng tháng\n"
-                 . "8. 📝 Đăng ký tạm trú theo quy định\n"
-                 . "9. 👥 Dắt bạn về phải báo quản lý\n"
-                 . "10. 🔧 Muốn sửa chữa phải xin phép trước";
-        }
-
-        // ═══════════════════════════════════════════════════
-        //  NHÓM 12: GỢI Ý PHÒNG THEO NGÂN SÁCH
-        // ═══════════════════════════════════════════════════
-
-        if (preg_match('/(\d[\d\.,]*)\s*(triệu|tr|trieu|k|nghìn|ngan)/iu', $msg, $m) &&
-            $this->match($msg, ['ngân sách','ngan sach','tầm','khoảng','dưới','trong tầm','phù hợp'])) {
+        // ═══ GỢI Ý PHÒNG THEO NGÂN SÁCH ═══
+        if (preg_match('/(\d[\d\.,]*)\s*(trieu|tr|k|nghin|ngan)/i', $normMsg, $m) &&
+            $this->match($normMsg, ['ngan sach', 'tam', 'khoang', 'duoi', 'trong tam', 'phu hop', 'tim phong'])) {
             $num = (float)str_replace([',','.'], ['',''], $m[1]);
             $don = strtolower($m[2]);
-            $budget = in_array($don, ['triệu','tr','trieu']) ? $num * 1000000 : $num * 1000;
+            $budget = in_array($don, ['trieu','tr']) ? $num * 1000000 : $num * 1000;
             $s = $db->prepare("SELECT so_phong, gia, dien_tich FROM phong WHERE trang_thai='trong' AND gia <= ? ORDER BY gia DESC LIMIT 5");
             $s->execute([$budget]);
-            $list = $s->fetchAll();
-            if (empty($list)) return "😔 Hiện không có phòng trống nào trong ngân sách " . number_format($budget) . "đ. Liên hệ quản lý để tư vấn thêm.\n📞 " . $this->getSdtQuanLy($db);
+            $list = $s->fetchAll(PDO::FETCH_ASSOC);
+            if (empty($list)) return "😔 Hiện không có phòng trống nào trong tầm giá " . number_format($budget) . "đ. Bạn hãy liên hệ quản lý để được tư vấn thêm.\n📞 " . $this->getSdtQuanLy($db);
             $result = "💡 Phòng phù hợp với ngân sách ~" . number_format($budget) . "đ:\n\n";
             foreach ($list as $r) {
                 $result .= "• Phòng {$r['so_phong']}: " . number_format($r['gia']) . "đ/tháng";
                 if ($r['dien_tich']) $result .= " · {$r['dien_tich']}m²";
                 $result .= "\n";
             }
-            $result .= "\n📞 Liên hệ để đặt lịch xem phòng: " . $this->getSdtQuanLy($db);
+            $result .= "\n📞 Liên hệ xem phòng: " . $this->getSdtQuanLy($db);
             return $result;
         }
 
-        // ═══ HƯỚNG DẪN ═══
-        if ($this->match($msg, ['giúp','help','hướng dẫn','huong dan','làm gì','lam gi','hỏi gì','lệnh'])) {
-            $result = "🤖 Tôi có thể giúp bạn:\n\n";
+        // ═══ HƯỚNG DẪN LỆNH ═══
+        if ($this->match($normMsg, ['giup', 'help', 'huong dan', 'lam gi', 'hoi gi', 'lenh'])) {
+            $result = "🤖 Tôi có thể hỗ trợ bạn các thông tin sau:\n\n";
             if (!$isAdmin) {
                 $result .= "👤 Về phòng của bạn:\n"
-                         . "• \"Tiền tháng này\" — Hóa đơn của bạn\n"
-                         . "• \"Hợp đồng của tôi\" — Thời hạn HĐ\n"
-                         . "• \"Phòng tôi\" — Thông tin phòng\n"
-                         . "• \"Xe của tôi\" — Xe đăng ký\n\n";
+                         . "• \"Tiền tháng này\" — Xem hóa đơn chi tiết\n"
+                         . "• \"Hợp đồng của tôi\" — Thời hạn & tiền cọc\n"
+                         . "• \"Phòng tôi\" — Thông tin phòng hiện tại\n"
+                         . "• \"Xe của tôi\" — Danh sách xe đăng ký\n\n";
             }
             $result .= "🏠 Phòng & Khu trọ:\n"
-                     . "• \"Phòng trống\" — Xem phòng còn trống\n"
-                     . "• \"Giá phòng\" — Bảng giá\n"
-                     . "• \"Phòng A101\" — Thông tin phòng cụ thể\n"
+                     . "• \"Phòng trống\" — Danh sách phòng còn trống\n"
+                     . "• \"Giá phòng\" — Bảng giá toàn bộ khu\n"
+                     . "• \"Phòng 101\" — Xem chi tiết phòng cụ thể\n"
                      . "• \"Ngân sách 3 triệu\" — Gợi ý phòng phù hợp\n\n"
-                     . "💡 Dịch vụ:\n"
-                     . "• \"Wifi\" — Thông tin wifi\n"
-                     . "• \"Phí dịch vụ\" — Các loại phí\n"
-                     . "• \"Giờ đóng cổng\" — Giờ ra vào\n"
-                     . "• \"Liên hệ\" — SĐT quản lý\n"
-                     . "• \"Đơn giá\" — Giá điện nước\n\n"
-                     . "📋 Quy trình:\n"
-                     . "• \"Thuê phòng\" — Quy trình thuê\n"
-                     . "• \"Trả phòng\" — Quy trình trả\n"
-                     . "• \"Tiền cọc\" — Thông tin cọc\n"
-                     . "• \"Nội quy\" — Quy định khu trọ\n";
+                     . "💡 Dịch vụ & Quy định:\n"
+                     . "• \"Wifi\", \"Phí dịch vụ\", \"Giờ đóng cổng\"\n"
+                     . "• \"Đơn giá\" — Đơn giá điện, nước, rác\n"
+                     . "• \"Nội quy\", \"Thuê phòng\", \"Trả phòng\"\n"
+                     . "• \"Liên hệ\" — SĐT quản lý trực tiếp\n";
             if ($isAdmin) {
-                $result .= "\n📊 Quản lý:\n"
-                         . "• \"Công nợ\" — Hóa đơn chưa TT\n"
-                         . "• \"Doanh thu\" — So sánh tháng\n"
-                         . "• \"Sắp hết hạn\" — HĐ sắp hết\n"
-                         . "• \"Xe\" — Danh sách xe\n";
+                $result .= "\n📊 Dành cho Quản lý:\n"
+                         . "• \"Công nợ\" — Hóa đơn chưa thanh toán\n"
+                         . "• \"Doanh thu\" — Thống kê thu nhập tháng/năm\n"
+                         . "• \"Sắp hết hạn\" — Hợp đồng cần gia hạn\n"
+                         . "• \"Danh sách xe\" — Quản lý bãi xe\n";
             }
             return $result;
         }
 
-        // ═══ MẶC ĐỊNH — LƯU CÂU HỎI CHƯA BIẾT ═══
-        $this->saveUnknown($db, $message, $accountId, $hoTen);
-        return "🤔 Tôi chưa hiểu câu hỏi này.\n\nMình đã ghi lại và sẽ học để trả lời bạn sau!\n\nThử hỏi:\n• \"Phòng trống\" · \"Giá phòng\"\n• \"Tiền tháng này\" · \"Hợp đồng tôi\"\n• \"Liên hệ\" · \"Nội quy\"\n• \"Giúp\" — Xem tất cả lệnh";
+        // Không khớp luật cứng nào -> Trả về null để chuyển sang Tầng 2 (Knowledge) & Tầng 3 (LLM)
+        return null;
     }
 
-    // ═══ TÌM TRONG KHO KIẾN THỨC ĐÃ HỌC ═══
-    private function searchKnowledge(PDO $db, string $msg): ?string
+    // ═══════════════════════════════════════════════════
+    //  TẦNG 2: KHO KIẾN THỨC VỚI BM25 VÀ PRE-FILTER SQL
+    // ═══════════════════════════════════════════════════
+    private function searchKnowledge(PDO $db, string $msg, string $normMsg): ?string
     {
         try {
-            $rows = $db->query("SELECT * FROM ai_knowledge ORDER BY so_lan_dung DESC")->fetchAll();
-        } catch (\Exception $e) {
-            return null; // Bảng chưa tồn tại
-        }
-        if (empty($rows)) return null;
+            $tokens = array_filter(explode(' ', $normMsg), fn($w) => mb_strlen($w) > 1);
+            if (empty($tokens)) return null;
 
-        $bestMatch  = null;
-        $bestScore  = 0.0;
-        $threshold  = 0.35; // Ngưỡng tối thiểu để match
+            // 1. Pre-filter bằng SQL: Chỉ lấy các bản ghi có chứa từ khóa liên quan, không load toàn bộ bảng
+            $whereParts = [];
+            $params = [];
+            $keyTokens = array_slice($tokens, 0, 6);
+            foreach ($keyTokens as $token) {
+                $whereParts[] = "(tu_khoa LIKE ? OR cau_hoi_mau LIKE ?)";
+                $params[] = "%$token%";
+                $params[] = "%$token%";
+            }
 
-        foreach ($rows as $row) {
-            // Bước 1: Match từ khóa cứng (ưu tiên cao nhất)
-            $keywords = array_map('trim', explode(',', mb_strtolower($row['tu_khoa'], 'UTF-8')));
-            foreach ($keywords as $kw) {
-                if ($kw && mb_strpos($msg, $kw, 0, 'UTF-8') !== false) {
-                    // Match từ khóa → trả lời ngay, tăng counter
-                    $db->prepare("UPDATE ai_knowledge SET so_lan_dung=so_lan_dung+1 WHERE id=?")
-                       ->execute([$row['id']]);
-                    return $row['tra_loi'];
+            $sql = "SELECT id, tu_khoa, cau_hoi_mau, tra_loi, so_lan_dung 
+                    FROM ai_knowledge 
+                    WHERE " . implode(' OR ', $whereParts) . " 
+                    LIMIT 30";
+            $stmt = $db->prepare($sql);
+            $stmt->execute($params);
+            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+            if (empty($rows)) return null;
+
+            // 2. So khớp từ khóa cứng chính xác (Exact Keyword Match)
+            foreach ($rows as $row) {
+                $rawKeywords = array_map('trim', explode(',', $row['tu_khoa']));
+                foreach ($rawKeywords as $kw) {
+                    if ($kw === '') continue;
+                    $normKw = self::normalize($kw);
+                    if ($normKw !== '' && mb_strpos($normMsg, $normKw) !== false) {
+                        $db->prepare("UPDATE ai_knowledge SET so_lan_dung = so_lan_dung + 1 WHERE id = ?")->execute([$row['id']]);
+                        return $row['tra_loi'];
+                    }
                 }
             }
 
-            // Bước 2: Fuzzy match với câu hỏi mẫu
-            $score = $this->similarity($msg, mb_strtolower($row['cau_hoi_mau'], 'UTF-8'));
-            if ($score > $bestScore) {
-                $bestScore = $score;
-                $bestMatch = $row;
+            // 3. BM25 Ranking trên tập ứng viên đã lọc
+            $numDocs = count($rows);
+            $docTokensList = [];
+            $totalDocLen = 0;
+            foreach ($rows as $idx => $row) {
+                $docText = self::normalize($row['cau_hoi_mau'] . ' ' . $row['tu_khoa']);
+                $docTokens = array_filter(explode(' ', $docText), fn($w) => mb_strlen($w) > 1);
+                $docTokensList[$idx] = $docTokens;
+                $totalDocLen += count($docTokens);
             }
-        }
+            $avgdl = $numDocs > 0 ? $totalDocLen / $numDocs : 1.0;
 
-        // Nếu độ giống nhau đủ ngưỡng → dùng câu trả lời tốt nhất
-        if ($bestScore >= $threshold && $bestMatch) {
-            $db->prepare("UPDATE ai_knowledge SET so_lan_dung=so_lan_dung+1 WHERE id=?")
-               ->execute([$bestMatch['id']]);
-            return $bestMatch['tra_loi'];
+            // Tính IDF cho các query token
+            $idf = [];
+            foreach ($tokens as $q) {
+                $docCountWithQ = 0;
+                foreach ($docTokensList as $dTokens) {
+                    if (in_array($q, $dTokens, true)) {
+                        $docCountWithQ++;
+                    }
+                }
+                $idf[$q] = log(1 + ($numDocs - $docCountWithQ + 0.5) / ($docCountWithQ + 0.5));
+            }
+
+            $bestMatch = null;
+            $bestScore = 0.0;
+            $threshold = 1.0;
+            $k1 = 1.5;
+            $b  = 0.75;
+
+            foreach ($rows as $idx => $row) {
+                $dTokens = $docTokensList[$idx];
+                $docLen = count($dTokens);
+                if ($docLen === 0) continue;
+
+                $tfMap = array_count_values($dTokens);
+                $score = 0.0;
+
+                foreach ($tokens as $q) {
+                    if (!isset($tfMap[$q])) continue;
+                    $f = $tfMap[$q];
+                    $denom = $f + $k1 * (1 - $b + $b * ($docLen / $avgdl));
+                    $score += ($idf[$q] ?? 0.0) * ($f * ($k1 + 1)) / $denom;
+                }
+
+                if ($score > $bestScore) {
+                    $bestScore = $score;
+                    $bestMatch = $row;
+                }
+            }
+
+            if ($bestScore >= $threshold && $bestMatch) {
+                $db->prepare("UPDATE ai_knowledge SET so_lan_dung = so_lan_dung + 1 WHERE id = ?")->execute([$bestMatch['id']]);
+                return $bestMatch['tra_loi'];
+            }
+        } catch (\Throwable $e) {
+            error_log('searchKnowledge error: ' . $e->getMessage());
         }
 
         return null;
     }
 
-    // ═══ TÍNH ĐỘ GIỐNG NHAU (JACCARD SIMILARITY) ═══
-    private function similarity(string $a, string $b): float
+    // ═══════════════════════════════════════════════════
+    //  TẦNG 3: LLM LÀM LỚP DỰ PHÒNG THÔNG MINH
+    // ═══════════════════════════════════════════════════
+    private function fallbackToLLM(PDO $db, string $message): ?string
     {
-        // Chuẩn hóa: bỏ dấu câu, tách từ
-        $normalize = fn(string $s) => preg_split('/\s+/', trim(preg_replace('/[^\p{L}\p{N}\s]/u', ' ', $s)));
-
-        $wordsA = array_filter($normalize($a), fn($w) => mb_strlen($w) > 1);
-        $wordsB = array_filter($normalize($b), fn($w) => mb_strlen($w) > 1);
-
-        if (empty($wordsA) || empty($wordsB)) return 0.0;
-
-        $intersection = count(array_intersect($wordsA, $wordsB));
-        $union        = count(array_unique(array_merge($wordsA, $wordsB)));
-
-        return $union > 0 ? $intersection / $union : 0.0;
-    }
-
-    // ═══ LƯU CÂU HỎI CHƯA BIẾT ═══
-    private function saveUnknown(PDO $db, string $message, int $userId, string $hoTen): void
-    {
-        try {
-            // Nếu câu hỏi đã tồn tại → tăng counter
-            $existing = $db->prepare(
-                "SELECT id FROM ai_unknown WHERE cau_hoi=? AND da_xu_ly=0 LIMIT 1"
-            );
-            $existing->execute([$message]);
-            $row = $existing->fetch();
-
-            if ($row) {
-                $db->prepare("UPDATE ai_unknown SET so_lan=so_lan+1 WHERE id=?")
-                   ->execute([$row['id']]);
-            } else {
-                $db->prepare(
-                    "INSERT INTO ai_unknown (cau_hoi, user_id, ho_ten) VALUES (?,?,?)"
-                )->execute([$message, $userId ?: null, $hoTen]);
+        // 1. Thử gọi Gemini nếu có key
+        if (defined('GEMINI_API_KEY') && GEMINI_API_KEY !== '' && !str_starts_with(GEMINI_API_KEY, 'AIzaSy...')) {
+            try {
+                return $this->callGeminiWithContext($db, $message);
+            } catch (\Throwable $e) {
+                error_log('Fallback to Gemini error: ' . $e->getMessage());
             }
-        } catch (\Exception $e) {
-            // Bảng chưa tồn tại → bỏ qua
+        }
+
+        // 2. Thử gọi Claude nếu có key
+        if (defined('CLAUDE_API_KEY') && CLAUDE_API_KEY !== '' && !str_starts_with(CLAUDE_API_KEY, 'sk-ant-xxx')) {
+            try {
+                return $this->callClaudeWithContext($db, $message);
+            } catch (\Throwable $e) {
+                error_log('Fallback to Claude error: ' . $e->getMessage());
+            }
+        }
+
+        // 3. Thử gọi OpenAI nếu có key
+        if (defined('OPENAI_API_KEY') && OPENAI_API_KEY !== '' && !str_starts_with(OPENAI_API_KEY, 'sk-xxx')) {
+            try {
+                return $this->callOpenAIWithContext($db, $message);
+            } catch (\Throwable $e) {
+                error_log('Fallback to OpenAI error: ' . $e->getMessage());
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Xây dựng System Prompt với bối cảnh dữ liệu thật (Context & Data)
+     */
+    private function buildSystemPrompt(PDO $db): string
+    {
+        $vaiTro    = $_SESSION['vai_tro'] ?? 'user';
+        $accountId = (int)($_SESSION['user_id'] ?? 0);
+        $hoTen     = $_SESSION['ho_ten'] ?? $_SESSION['user'] ?? 'Khách';
+        $isAdmin   = in_array($vaiTro, ['quan_ly', 'chu_tro'], true);
+
+        $myInfo  = $this->getMyInfo($db, $accountId, $vaiTro);
+        $context = $this->buildSystemContext($db, $myInfo, $isAdmin, $hoTen);
+
+        return AI_SYSTEM_PROMPT . "\n\n"
+             . "=== BỐI CẢNH DỮ LIỆU THỰC TẾ CỦA KHU TRỌ HIỆN TẠI ===\n"
+             . $context . "\n\n"
+             . "=== QUY TẮC PHẢN HỒI CỦA BẠN ===\n"
+             . "1. Trả lời bằng tiếng Việt thân thiện, rõ ràng, ngắn gọn, có cấu trúc (gạch đầu dòng, emoji phù hợp).\n"
+             . "2. ƯU TIÊN SỬ DỤNG DỮ LIỆU ĐƯỢC CUNG CẤP TRONG BỐI CẢNH TRÊN để trả lời các câu hỏi về phòng, tiền phòng, hóa đơn, điện nước, nội quy, giờ giấc.\n"
+             . "3. Nếu người dùng hỏi câu tiếp theo (ví dụ: 'phòng đó bao nhiêu m²?', 'còn phòng nào rẻ hơn không?'), hãy dựa vào lịch sử trò chuyện gần nhất để hiểu đúng đối tượng đang được đề cập.\n"
+             . "4. TUYỆT ĐỐI không bịa đặt số tiền phòng hoặc thông tin tài chính sai lệch.\n"
+             . "5. Nếu người dùng là Người thuê, TUYỆT ĐỐI không tiết lộ dữ liệu tài chính của phòng khác.";
+    }
+
+    /**
+     * Tạo chuỗi ngữ cảnh thời gian thực về phòng, hợp đồng, hóa đơn, bảng giá
+     */
+    private function buildSystemContext(PDO $db, ?array $myInfo, bool $isAdmin, string $hoTen): string
+    {
+        $ctx = "Thời gian: " . date('d/m/Y H:i') . "\n";
+        $ctx .= "Người dùng: {$hoTen} (" . ($isAdmin ? "QUẢN LÝ KHU TRỌ" : "NGƯỜI THUÊ") . ")\n\n";
+
+        // Thông tin người thuê
+        if ($myInfo && !empty($myInfo['phong_id'])) {
+            $ctx .= "[PHÒNG CỦA NGƯỜI ĐANG HỎI]\n";
+            $ctx .= "• Số phòng: {$myInfo['so_phong']} (Khu: " . ($myInfo['ten_khu'] ?? 'Khu chính') . ")\n";
+            $ctx .= "• Giá thuê: " . number_format($myInfo['gia']) . " đ/tháng\n";
+            if (!empty($myInfo['dien_tich'])) $ctx .= "• Diện tích: {$myInfo['dien_tich']} m²\n";
+            $ctx .= "• Địa chỉ: " . ($myInfo['dia_chi_khu'] ?? 'Chưa cập nhật') . "\n";
+
+            if (!empty($myInfo['hop_dong_id'])) {
+                $kt = strtotime($myInfo['ngay_ket_thuc']);
+                $diff = (int)ceil(($kt - time()) / 86400);
+                $ctx .= "• Hợp đồng: " . date('d/m/Y', strtotime($myInfo['ngay_bat_dau'])) . " -> " . date('d/m/Y', $kt) . " (" . ($diff > 0 ? "còn $diff ngày" : "đã hết hạn") . ")\n";
+                $ctx .= "• Tiền cọc: " . number_format($myInfo['tien_coc']) . " đ\n";
+            }
+
+            // Hóa đơn tháng hiện tại
+            $thang = (int)date('m'); $nam = (int)date('Y');
+            $s = $db->prepare("SELECT * FROM hoa_don WHERE phong_id=? AND thang=? AND nam=? LIMIT 1");
+            $s->execute([$myInfo['phong_id'], $thang, $nam]);
+            $hd = $s->fetch(PDO::FETCH_ASSOC);
+            if ($hd) {
+                $ctx .= "• Hóa đơn T$thang/$nam: Tổng " . number_format($hd['tong_tien']) . " đ (" . ($hd['trang_thai'] === 'da_tt' ? 'ĐÃ THANH TOÁN' : 'CHƯA THANH TOÁN') . ")\n";
+                $ctx .= "  - Điện (" . $hd['chi_so_dien_cu'] . "->" . $hd['chi_so_dien_moi'] . " kWh): " . number_format($hd['tien_dien']) . " đ\n";
+                $ctx .= "  - Nước (" . $hd['chi_so_nuoc_cu'] . "->" . $hd['chi_so_nuoc_moi'] . " m³): " . number_format($hd['tien_nuoc']) . " đ\n";
+            }
+            $ctx .= "\n";
+        }
+
+        // Danh sách phòng trống
+        try {
+            $phongTrong = $db->query("SELECT p.so_phong, p.gia, p.dien_tich, k.ten_khu FROM phong p LEFT JOIN khu_tro k ON p.khu_id=k.id WHERE p.trang_thai='trong' ORDER BY p.gia ASC LIMIT 10")->fetchAll(PDO::FETCH_ASSOC);
+            $ctx .= "[DANH SÁCH PHÒNG TRỐNG HIỆN CÓ]\n";
+            if (!empty($phongTrong)) {
+                foreach ($phongTrong as $pt) {
+                    $ctx .= "• Phòng {$pt['so_phong']}: " . number_format($pt['gia']) . " đ/tháng, " . ($pt['dien_tich'] ? "{$pt['dien_tich']}m²" : "") . " (Khu: {$pt['ten_khu']})\n";
+                }
+            } else {
+                $ctx .= "Hiện tại hết phòng trống.\n";
+            }
+            $ctx .= "\n";
+        } catch (\Throwable $e) {}
+
+        // Đơn giá dịch vụ
+        try {
+            $dg = $db->query("SELECT * FROM don_gia ORDER BY id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+            if ($dg) {
+                $ctx .= "[ĐƠN GIÁ HIỆN HÀNH]\n";
+                $ctx .= "• Điện: " . number_format($dg['gia_dien']) . " đ/kWh\n";
+                $ctx .= "• Nước: " . number_format($dg['gia_nuoc']) . " đ/m³\n";
+                $ctx .= "• Wifi + Rác + Vệ sinh chung: 150.000 đ/phòng/tháng\n";
+                $ctx .= "• Gửi xe: 100.000 đ/xe/tháng\n\n";
+            }
+        } catch (\Throwable $e) {}
+
+        // Nội quy & Giờ giấc
+        $ctx .= "[NỘI QUY & GIỜ GIẤC]\n";
+        $ctx .= "• Cổng mở 05:00 - 23:00. Sau 23h mở bằng vân tay.\n";
+        $ctx .= "• Giữ trật tự sau 21h30. Báo trước 30 ngày khi trả phòng. Đóng tiền phòng ngày 1-5 hàng tháng.\n\n";
+
+        // Liên hệ quản lý
+        $ctx .= "[QUẢN LÝ KHU TRỌ]\n• " . $this->getSdtQuanLy($db) . "\n";
+
+        return $ctx;
+    }
+
+    /**
+     * Bộ công cụ truy vấn SQL có kiểm tra phân quyền (Tool Calling)
+     */
+    public function executeTool(PDO $db, string $toolName, array $args): string
+    {
+        $vaiTro = $_SESSION['vai_tro'] ?? 'user';
+        $accountId = (int)($_SESSION['user_id'] ?? 0);
+        $isAdmin = in_array($vaiTro, ['quan_ly', 'chu_tro'], true);
+        $myInfo = $this->getMyInfo($db, $accountId, $vaiTro);
+
+        switch ($toolName) {
+            case 'get_hoa_don':
+                $thang = (int)($args['thang'] ?? date('m'));
+                $nam   = (int)($args['nam'] ?? date('Y'));
+                if (!$isAdmin) {
+                    if (!$myInfo || empty($myInfo['phong_id'])) return "Bạn chưa được gán phòng.";
+                    $s = $db->prepare("SELECT * FROM hoa_don WHERE phong_id=? AND thang=? AND nam=? LIMIT 1");
+                    $s->execute([$myInfo['phong_id'], $thang, $nam]);
+                } else {
+                    $soPhong = trim($args['so_phong'] ?? '');
+                    if ($soPhong !== '') {
+                        $s = $db->prepare("SELECT hd.*, p.so_phong FROM hoa_don hd JOIN phong p ON hd.phong_id=p.id WHERE UPPER(p.so_phong)=UPPER(?) AND hd.thang=? AND hd.nam=? LIMIT 1");
+                        $s->execute([$soPhong, $thang, $nam]);
+                    } else {
+                        $s = $db->prepare("SELECT hd.*, p.so_phong FROM hoa_don hd JOIN phong p ON hd.phong_id=p.id WHERE hd.thang=? AND hd.nam=?");
+                        $s->execute([$thang, $nam]);
+                    }
+                }
+                return json_encode($s->fetchAll(PDO::FETCH_ASSOC), JSON_UNESCAPED_UNICODE);
+
+            case 'get_phong_trong':
+                $maxPrice = isset($args['gia_toi_da']) ? (float)$args['gia_toi_da'] : 0;
+                $sql = "SELECT p.so_phong, p.gia, p.dien_tich, p.so_nguoi, p.mo_ta, k.ten_khu, k.dia_chi 
+                        FROM phong p LEFT JOIN khu_tro k ON p.khu_id=k.id 
+                        WHERE p.trang_thai='trong'";
+                $params = [];
+                if ($maxPrice > 0) {
+                    $sql .= " AND p.gia <= ?";
+                    $params[] = $maxPrice;
+                }
+                $sql .= " ORDER BY p.gia ASC LIMIT 10";
+                $s = $db->prepare($sql);
+                $s->execute($params);
+                return json_encode($s->fetchAll(PDO::FETCH_ASSOC), JSON_UNESCAPED_UNICODE);
+
+            case 'get_chi_tiet_phong':
+                $soPhong = trim($args['so_phong'] ?? '');
+                if ($soPhong === '') return "Thiếu số phòng";
+                $s = $db->prepare("SELECT p.*, k.ten_khu, k.dia_chi FROM phong p LEFT JOIN khu_tro k ON p.khu_id=k.id WHERE UPPER(p.so_phong)=UPPER(?) LIMIT 1");
+                $s->execute([$soPhong]);
+                $p = $s->fetch(PDO::FETCH_ASSOC);
+                if (!$p) return "Không tìm thấy phòng {$soPhong}";
+                if (!$isAdmin) unset($p['ghi_chu']);
+                return json_encode($p, JSON_UNESCAPED_UNICODE);
+
+            case 'get_hop_dong':
+                if (!$isAdmin) {
+                    if (!$myInfo || empty($myInfo['hop_dong_id'])) return "Bạn không có hợp đồng hiệu lực.";
+                    $s = $db->prepare("SELECT hd.*, p.so_phong FROM hop_dong hd JOIN phong p ON hd.phong_id=p.id WHERE hd.id=? LIMIT 1");
+                    $s->execute([$myInfo['hop_dong_id']]);
+                } else {
+                    $s = $db->prepare("SELECT hd.*, p.so_phong, nt.ho_ten, nt.sdt FROM hop_dong hd JOIN phong p ON hd.phong_id=p.id JOIN nguoi_thue nt ON hd.nguoi_thue_id=nt.id WHERE hd.trang_thai='hieu_luc' ORDER BY hd.ngay_ket_thuc ASC LIMIT 10");
+                    $s->execute();
+                }
+                return json_encode($s->fetchAll(PDO::FETCH_ASSOC), JSON_UNESCAPED_UNICODE);
+
+            case 'get_don_gia':
+                $dg = $db->query("SELECT * FROM don_gia ORDER BY id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+                return json_encode($dg ?: [], JSON_UNESCAPED_UNICODE);
+
+            default:
+                return "Lệnh không hỗ trợ";
         }
     }
 
-    // Helper lấy SĐT quản lý
-    private function getSdtQuanLy(\PDO $db): string
+    /**
+     * Gọi Gemini API kèm ngữ cảnh và lịch sử hội thoại
+     */
+    private function callGeminiWithContext(PDO $db, string $message): string
     {
-        $s = $db->query("SELECT sdt, ho_ten FROM account WHERE vai_tro IN ('quan_ly','chu_tro') LIMIT 1")->fetch();
-        return $s ? "📞 {$s['ho_ten']}: {$s['sdt']}" : "Liên hệ trực tiếp quản lý khu trọ";
-    }
+        $apiKey = GEMINI_API_KEY;
+        if (!$apiKey) throw new \Exception('Chưa cấu hình GEMINI_API_KEY trong backend/config/ai.local.php');
 
-    private function match(string $msg, array $keywords): bool
-    {
-        foreach ($keywords as $kw) {
-            if (mb_strpos($msg, $kw, 0, 'UTF-8') !== false) return true;
+        $systemPrompt = $this->buildSystemPrompt($db);
+        $history = $this->getRecentHistory(6);
+
+        $contents = [];
+        foreach ($history as $h) {
+            $role = ($h['role'] === 'user') ? 'user' : 'model';
+            $contents[] = [
+                'role' => $role,
+                'parts' => [['text' => $h['content']]]
+            ];
         }
-        return false;
+        $contents[] = [
+            'role' => 'user',
+            'parts' => [['text' => $message]]
+        ];
+
+        $payload = [
+            'systemInstruction' => [
+                'parts' => [['text' => $systemPrompt]]
+            ],
+            'contents' => $contents,
+            'generationConfig' => [
+                'temperature' => 0.4,
+                'maxOutputTokens' => 1024,
+            ]
+        ];
+
+        $url = "https://generativelanguage.googleapis.com/v1beta/models/" . GEMINI_MODEL . ":generateContent?key=" . $apiKey;
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_POST           => true,
+            CURLOPT_HTTPHEADER     => ['Content-Type: application/json'],
+            CURLOPT_POSTFIELDS     => json_encode($payload, JSON_UNESCAPED_UNICODE),
+            CURLOPT_TIMEOUT        => 30,
+            CURLOPT_SSL_VERIFYPEER => false,
+            CURLOPT_SSL_VERIFYHOST => 0,
+        ]);
+        $response = curl_exec($ch);
+        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $curlErr  = curl_error($ch);
+        curl_close($ch);
+
+        if ($httpCode !== 200 || !$response) {
+            $err = json_decode($response ?: '', true);
+            $msg = $err['error']['message'] ?? $curlErr ?? "HTTP $httpCode";
+            throw new \Exception("Gemini API Error: " . $msg);
+        }
+
+        $data = json_decode($response, true);
+        $reply = $data['candidates'][0]['content']['parts'][0]['text'] ?? null;
+        if (!$reply) throw new \Exception('Gemini không phản hồi văn bản.');
+        return trim($reply);
     }
 
-    private function callClaude(string $message): string
+    /**
+     * Gọi Claude (Anthropic) kèm ngữ cảnh và lịch sử hội thoại
+     */
+    private function callClaudeWithContext(PDO $db, string $message): string
     {
         $apiKey = CLAUDE_API_KEY;
-        if (!$apiKey || str_starts_with($apiKey, 'sk-ant-xxx')) {
-            return 'Chưa cấu hình CLAUDE_API_KEY trong config/ai.php';
-        }
+        if (!$apiKey) throw new \Exception('Chưa cấu hình CLAUDE_API_KEY trong backend/config/ai.local.php');
 
-        $payload = json_encode([
+        $systemPrompt = $this->buildSystemPrompt($db);
+        $history = $this->getRecentHistory(6);
+
+        $messages = [];
+        foreach ($history as $h) {
+            $role = ($h['role'] === 'user') ? 'user' : 'assistant';
+            $messages[] = [
+                'role' => $role,
+                'content' => $h['content']
+            ];
+        }
+        $messages[] = [
+            'role' => 'user',
+            'content' => $message
+        ];
+
+        $payload = [
             'model'      => CLAUDE_MODEL,
             'max_tokens' => 1024,
-            'system'     => AI_SYSTEM_PROMPT,
-            'messages'   => [
-                ['role' => 'user', 'content' => $message]
-            ],
-        ]);
+            'system'     => $systemPrompt,
+            'messages'   => $messages,
+        ];
 
         $ch = curl_init('https://api.anthropic.com/v1/messages');
         curl_setopt_array($ch, [
@@ -654,42 +929,248 @@ Chức năng này chỉ dành cho quản lý.";
             CURLOPT_POST           => true,
             CURLOPT_HTTPHEADER     => [
                 'Content-Type: application/json',
-                'x-api-key: '        . $apiKey,
+                'x-api-key: ' . $apiKey,
                 'anthropic-version: 2023-06-01',
             ],
-            CURLOPT_POSTFIELDS  => $payload,
-            CURLOPT_TIMEOUT     => 30,
+            CURLOPT_POSTFIELDS     => json_encode($payload, JSON_UNESCAPED_UNICODE),
+            CURLOPT_TIMEOUT        => 30,
             CURLOPT_SSL_VERIFYPEER => false,
+            CURLOPT_SSL_VERIFYHOST => 0,
         ]);
-
         $response = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $curlErr  = curl_error($ch);
         curl_close($ch);
 
-        if ($httpCode !== 200) {
-            $err = json_decode($response, true);
-            throw new \Exception($err['error']['message'] ?? "HTTP $httpCode");
+        if ($httpCode !== 200 || !$response) {
+            $err = json_decode($response ?: '', true);
+            $msg = $err['error']['message'] ?? $curlErr ?? "HTTP $httpCode";
+            throw new \Exception("Claude API Error: " . $msg);
         }
 
         $data = json_decode($response, true);
-        return $data['content'][0]['text'] ?? 'Không có phản hồi.';
+        return trim($data['content'][0]['text'] ?? 'Không có phản hồi từ Claude.');
+    }
+
+    /**
+     * Gọi OpenAI kèm ngữ cảnh và lịch sử hội thoại
+     */
+    private function callOpenAIWithContext(PDO $db, string $message): string
+    {
+        $apiKey = OPENAI_API_KEY;
+        if (!$apiKey) throw new \Exception('Chưa cấu hình OPENAI_API_KEY trong backend/config/ai.local.php');
+
+        $systemPrompt = $this->buildSystemPrompt($db);
+        $history = $this->getRecentHistory(6);
+
+        $messages = [
+            ['role' => 'system', 'content' => $systemPrompt]
+        ];
+        foreach ($history as $h) {
+            $role = ($h['role'] === 'user') ? 'user' : 'assistant';
+            $messages[] = [
+                'role' => $role,
+                'content' => $h['content']
+            ];
+        }
+        $messages[] = [
+            'role' => 'user',
+            'content' => $message
+        ];
+
+        $payload = [
+            'model'       => OPENAI_MODEL,
+            'messages'    => $messages,
+            'temperature' => 0.4,
+            'max_tokens'  => 1024,
+        ];
+
+        $ch = curl_init('https://api.openai.com/v1/chat/completions');
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_POST           => true,
+            CURLOPT_HTTPHEADER     => [
+                'Content-Type: application/json',
+                'Authorization: Bearer ' . $apiKey,
+            ],
+            CURLOPT_POSTFIELDS     => json_encode($payload, JSON_UNESCAPED_UNICODE),
+            CURLOPT_TIMEOUT        => 30,
+            CURLOPT_SSL_VERIFYPEER => false,
+            CURLOPT_SSL_VERIFYHOST => 0,
+        ]);
+        $response = curl_exec($ch);
+        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $curlErr  = curl_error($ch);
+        curl_close($ch);
+
+        if ($httpCode !== 200 || !$response) {
+            $err = json_decode($response ?: '', true);
+            $msg = $err['error']['message'] ?? $curlErr ?? "HTTP $httpCode";
+            throw new \Exception("OpenAI API Error: " . $msg);
+        }
+
+        $data = json_decode($response, true);
+        return trim($data['choices'][0]['message']['content'] ?? 'Không có phản hồi từ OpenAI.');
+    }
+
+    /**
+     * Lưu trữ một lượt hội thoại vào Session & Database
+     */
+    private function saveHistoryTurn(PDO $db, string $role, string $content): void
+    {
+        $userId = (int)($_SESSION['user_id'] ?? 0);
+        $sessId = session_id() ?: 'guest';
+
+        if (!isset($_SESSION['ai_history']) || !is_array($_SESSION['ai_history'])) {
+            $_SESSION['ai_history'] = [];
+        }
+        $_SESSION['ai_history'][] = [
+            'role' => $role,
+            'content' => $content,
+            'time' => time()
+        ];
+        if (count($_SESSION['ai_history']) > 12) {
+            $_SESSION['ai_history'] = array_slice($_SESSION['ai_history'], -10);
+        }
+
+        try {
+            $this->ensureAiMessagesTable($db);
+            $stmt = $db->prepare("INSERT INTO ai_messages (user_id, session_id, role, content) VALUES (?, ?, ?, ?)");
+            $stmt->execute([$userId ?: null, $sessId, $role, $content]);
+        } catch (\Throwable $e) {}
+    }
+
+    private function getRecentHistory(int $limit = 6): array
+    {
+        $history = $_SESSION['ai_history'] ?? [];
+        if (!is_array($history)) return [];
+        return array_slice($history, -$limit);
+    }
+
+    private function ensureAiMessagesTable(PDO $db): void
+    {
+        try {
+            $db->exec("
+                CREATE TABLE IF NOT EXISTS `ai_messages` (
+                    `id` INT AUTO_INCREMENT PRIMARY KEY,
+                    `user_id` INT NULL,
+                    `session_id` VARCHAR(100) NOT NULL,
+                    `role` ENUM('user', 'assistant') NOT NULL,
+                    `content` TEXT NOT NULL,
+                    `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    INDEX `idx_ai_user` (`user_id`),
+                    INDEX `idx_ai_sess` (`session_id`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            ");
+        } catch (\Throwable $e) {}
+    }
+
+    private function getMyInfo(PDO $db, int $accountId, string $vaiTro): ?array
+    {
+        if (!$accountId || $vaiTro !== 'user') return null;
+        try {
+            $s = $db->prepare("
+                SELECT nt.*, hd.id AS hop_dong_id, hd.trang_thai AS hd_tt,
+                       hd.ngay_bat_dau, hd.ngay_ket_thuc, hd.tien_coc,
+                       p.so_phong, p.id AS phong_id, p.gia, p.dien_tich,
+                       k.ten_khu, k.dia_chi AS dia_chi_khu
+                FROM nguoi_thue nt
+                LEFT JOIN hop_dong hd ON hd.nguoi_thue_id = nt.id AND hd.trang_thai = 'hieu_luc'
+                LEFT JOIN phong p ON hd.phong_id = p.id
+                LEFT JOIN khu_tro k ON p.khu_id = k.id
+                WHERE nt.account_id = ?
+                LIMIT 1
+            ");
+            $s->execute([$accountId]);
+            return $s->fetch(PDO::FETCH_ASSOC) ?: null;
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
+    private function saveUnknown(PDO $db, string $message, int $userId, string $hoTen): void
+    {
+        try {
+            $existing = $db->prepare("SELECT id FROM ai_unknown WHERE cau_hoi=? AND da_xu_ly=0 LIMIT 1");
+            $existing->execute([$message]);
+            $row = $existing->fetch();
+
+            if ($row) {
+                $db->prepare("UPDATE ai_unknown SET so_lan=so_lan+1 WHERE id=?")->execute([$row['id']]);
+            } else {
+                $db->prepare("INSERT INTO ai_unknown (cau_hoi, user_id, ho_ten) VALUES (?,?,?)")
+                   ->execute([$message, $userId ?: null, $hoTen]);
+            }
+        } catch (\Throwable $e) {}
+    }
+
+    private function getSdtQuanLy(PDO $db): string
+    {
+        try {
+            $s = $db->query("SELECT sdt, ho_ten FROM account WHERE vai_tro IN ('quan_ly','chu_tro') LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+            return $s ? "📞 {$s['ho_ten']}: {$s['sdt']}" : "Liên hệ trực tiếp quản lý khu trọ";
+        } catch (\Throwable $e) {
+            return "Liên hệ trực tiếp quản lý khu trọ";
+        }
+    }
+
+    // ═══════════════════════════════════════════════════
+    //  CHUẨN HÓA TIẾNG VIỆT KHÔNG DẤU & SO KHỚP TỪ KHÓA
+    // ═══════════════════════════════════════════════════
+    public static function removeVietnameseAccents(string $str): string
+    {
+        $accents = [
+            'a' => ['á','à','ả','ã','ạ','ă','ắ','ằ','ẳ','ẵ','ặ','â','ấ','ầ','ẩ','ẫ','ậ'],
+            'A' => ['Á','À','Ả','Ã','Ạ','Ă','Ắ','Ằ','Ẳ','Ẵ','Ặ','Â','Ấ','Ầ','Ẩ','Ẫ','Ậ'],
+            'd' => ['đ'], 'D' => ['Đ'],
+            'e' => ['é','è','ẻ','ẽ','ẹ','ê','ế','ề','ể','ễ','ệ'],
+            'E' => ['É','È','Ẻ','Ẽ','Ẹ','Ê','Ế','Ề','Ể','Ễ','Ệ'],
+            'i' => ['í','ì','ỉ','ĩ','ị'],
+            'I' => ['Í','Ì','Ỉ','Ĩ','Ị'],
+            'o' => ['ó','ò','ỏ','õ','ọ','ô','ố','ồ','ổ','ỗ','ộ','ơ','ớ','ờ','ở','ỡ','ợ'],
+            'O' => ['Ó','Ò','Ỏ','Õ','Ọ','Ô','Ố','Ồ','Ổ','Ỗ','Ộ','Ơ','Ớ','Ờ','Ở','Ỡ','Ợ'],
+            'u' => ['ú','ù','ủ','ũ','ụ','ư','ứ','ừ','ử','ữ','ự'],
+            'U' => ['Ú','Ù','Ủ','Ũ','Ụ','Ư','Ứ','Ừ','Ử','Ữ','Ự'],
+            'y' => ['ý','ỳ','ỷ','ỹ','ỵ'],
+            'Y' => ['Ý','Ỳ','Ỷ','Ỹ','Ỵ'],
+        ];
+        foreach ($accents as $nonAccent => $chars) {
+            $str = str_replace($chars, $nonAccent, $str);
+        }
+        return $str;
+    }
+
+    public static function normalize(string $str): string
+    {
+        $str = mb_strtolower($str, 'UTF-8');
+        $str = self::removeVietnameseAccents($str);
+        $str = preg_replace('/[^\p{L}\p{N}\s]/u', ' ', $str);
+        $str = preg_replace('/\s+/', ' ', $str);
+        return trim($str);
+    }
+
+    private function match(string $normMsg, array $keywords): bool
+    {
+        foreach ($keywords as $kw) {
+            $normKw = self::normalize($kw);
+            if ($normKw !== '' && mb_strpos($normMsg, $normKw, 0, 'UTF-8') !== false) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Các wrapper tương thích cũ
+    private function callClaude(string $message): string
+    {
+        return $this->callClaudeWithContext(Database::getInstance(), $message);
     }
 
     private function callGemini(string $message): string
     {
-        $apiKey = GEMINI_API_KEY;
-        if (!$apiKey) return 'Chưa cấu hình GEMINI_API_KEY trong config/ai.php';
-        $url = "https://generativelanguage.googleapis.com/v1beta/models/" . GEMINI_MODEL . ":generateContent?key=" . $apiKey;
-        $payload = json_encode(['contents' => [['role' => 'user', 'parts' => [['text' => AI_SYSTEM_PROMPT . "\n\nNgười dùng hỏi: " . $message]]]],'generationConfig' => ['temperature' => 0.7, 'maxOutputTokens' => 1024]]);
-        $ch = curl_init($url);
-        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_POST => true, CURLOPT_HTTPHEADER => ['Content-Type: application/json'], CURLOPT_POSTFIELDS => $payload, CURLOPT_TIMEOUT => 30, CURLOPT_SSL_VERIFYPEER => false]);
-        $response = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-        if ($httpCode !== 200) { $err = json_decode($response, true); throw new \Exception($err['error']['message'] ?? "HTTP $httpCode"); }
-        $data = json_decode($response, true);
-        return $data['candidates'][0]['content']['parts'][0]['text'] ?? 'Không có phản hồi.';
+        return $this->callGeminiWithContext(Database::getInstance(), $message);
     }
+
 
     public function readMeter()
     {

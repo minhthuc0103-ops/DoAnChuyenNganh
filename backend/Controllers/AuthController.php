@@ -3,6 +3,25 @@ require_once __DIR__ . '/../Helpers/Mailer.php';
 require_once __DIR__ . '/../Helpers/GoogleAuth.php';
 class AuthController {
 
+    private function ensureColumns(PDO $db): void {
+        try {
+            if (!$db->query("SHOW COLUMNS FROM account LIKE 'chat_joined_at'")->fetch()) {
+                $db->exec("ALTER TABLE account ADD COLUMN chat_joined_at DATETIME NULL");
+                $db->exec("UPDATE account SET chat_joined_at = '1970-01-01 00:00:00' WHERE chat_joined_at IS NULL");
+            }
+        } catch (Throwable $e) {
+            error_log('ensureColumns chat_joined_at: ' . $e->getMessage());
+        }
+        try {
+            if (!$db->query("SHOW COLUMNS FROM account LIKE 'google_id'")->fetch()) {
+                $db->exec("ALTER TABLE account ADD COLUMN google_id VARCHAR(255) NULL DEFAULT NULL");
+                $db->exec("ALTER TABLE account ADD UNIQUE INDEX uq_account_google_id (google_id)");
+            }
+        } catch (Throwable $e) {
+            error_log('ensureColumns google_id: ' . $e->getMessage());
+        }
+    }
+
     public function login() {
         if (!empty($_SESSION['user'])) {
             header('Location: index.php?controller=dashboard&action=index');
@@ -87,11 +106,7 @@ class AuthController {
         if ($gu) {
             try {
                 $db = Database::getInstance();
-                // Tự thêm cột google_id nếu chưa chạy migration.
-                if (!$db->query("SHOW COLUMNS FROM account LIKE 'google_id'")->fetch()) {
-                    $db->exec("ALTER TABLE account ADD COLUMN google_id VARCHAR(255) NULL DEFAULT NULL");
-                    $db->exec("ALTER TABLE account ADD UNIQUE INDEX uq_account_google_id (google_id)");
-                }
+                $this->ensureColumns($db);
                 $st = $db->prepare("SELECT * FROM account WHERE google_id = ? LIMIT 1");
                 $st->execute([$gu['sub']]);
                 $user = $st->fetch();
@@ -152,6 +167,10 @@ class AuthController {
         $hoTen = $gu['name'] !== '' ? mb_substr($gu['name'], 0, 100) : $local;
         $mk    = password_hash(bin2hex(random_bytes(32)), PASSWORD_DEFAULT); // mật khẩu ngẫu nhiên, không ai biết
 
+        $this->ensureColumns($db);
+        $hasChatCol = (bool)$db->query("SHOW COLUMNS FROM account LIKE 'chat_joined_at'")->fetch();
+        $hasGoogleCol = (bool)$db->query("SHOW COLUMNS FROM account LIKE 'google_id'")->fetch();
+
         for ($i = 0; $i < 5; $i++) {
             $username = $base . '_' . bin2hex(random_bytes(2));
             $chk = $db->prepare("SELECT 1 FROM account WHERE username = ?");
@@ -160,9 +179,19 @@ class AuthController {
 
             $db->beginTransaction();
             try {
-                $db->prepare("INSERT INTO account (ho_ten, username, password, email, sdt, vai_tro, chat_joined_at, google_id)
-                              VALUES (?,?,?,?,NULL,'user',NOW(),?)")
-                   ->execute([$hoTen, $username, $mk, $gu['email'], $gu['sub']]);
+                if ($hasChatCol && $hasGoogleCol) {
+                    $db->prepare("INSERT INTO account (ho_ten, username, password, email, sdt, vai_tro, chat_joined_at, google_id)
+                                  VALUES (?,?,?,?,NULL,'user',NOW(),?)")
+                       ->execute([$hoTen, $username, $mk, $gu['email'], $gu['sub']]);
+                } elseif ($hasGoogleCol) {
+                    $db->prepare("INSERT INTO account (ho_ten, username, password, email, sdt, vai_tro, google_id)
+                                  VALUES (?,?,?,?,NULL,'user',?)")
+                       ->execute([$hoTen, $username, $mk, $gu['email'], $gu['sub']]);
+                } else {
+                    $db->prepare("INSERT INTO account (ho_ten, username, password, email, sdt, vai_tro)
+                                  VALUES (?,?,?,?,NULL,'user')")
+                       ->execute([$hoTen, $username, $mk, $gu['email']]);
+                }
                 $id = (int)$db->lastInsertId();
                 $db->prepare("INSERT INTO nguoi_thue (account_id, ho_ten, sdt, cccd, dia_chi) VALUES (?, ?, '', '', '')")
                    ->execute([$id, $hoTen]);
@@ -220,11 +249,21 @@ class AuthController {
                 if ($check->fetch()) {
                     $error = 'Tên đăng nhập đã tồn tại!';
                 } else {
+                    $this->ensureColumns($db);
+                    $hasChatCol = (bool)$db->query("SHOW COLUMNS FROM account LIKE 'chat_joined_at'")->fetch();
+
                     $hash = password_hash($password, PASSWORD_DEFAULT);
-                    $ins  = $db->prepare(
-                        "INSERT INTO account (ho_ten, username, password, email, sdt, vai_tro, chat_joined_at)
-                         VALUES (?,?,?,?,?,?,NOW())"
-                    );
+                    if ($hasChatCol) {
+                        $ins  = $db->prepare(
+                            "INSERT INTO account (ho_ten, username, password, email, sdt, vai_tro, chat_joined_at)
+                             VALUES (?,?,?,?,?,?,NOW())"
+                        );
+                    } else {
+                        $ins  = $db->prepare(
+                            "INSERT INTO account (ho_ten, username, password, email, sdt, vai_tro)
+                             VALUES (?,?,?,?,?,?)"
+                        );
+                    }
                     $ins->execute([$ho_ten, $username, $hash, $email, $sdt, $vai_tro]);
                     $newId = $db->lastInsertId();
 
