@@ -25,6 +25,8 @@ $__aiMacDinh = [
     'GEMINI_MODEL'   => 'gemini-3.8-flash',
     // Tên lấy từ danh sách model thật của khóa (ListModels). Hạn mức tính riêng từng model nên càng nhiều model càng quét được nhiều.
     'GEMINI_MODEL_DU_PHONG' => 'gemini-3-flash-preview,gemini-3.7-flash,gemini-3.6-flash,gemini-3.5-flash,gemini-3.1-flash-lite,gemini-3.5-flash-lite,gemini-flash-latest,gemini-4-hydrogen',
+    // true = chatbot dùng Gemini + dữ liệu thật (cần GEMINI_API_KEY); lỗi hoặc hết hạn mức thì tự quay về chatbot theo luật. false = chỉ dùng luật.
+    'CHAT_DUNG_GEMINI' => true,
     'GEMINI_ENDPOINT' => 'https://generativelanguage.googleapis.com/v1beta/models',   // chỉ đổi khi cần thử qua máy chủ giả
     'OPENAI_API_KEY' => '',
     'OPENAI_MODEL'   => 'gpt-3.5-turbo',
