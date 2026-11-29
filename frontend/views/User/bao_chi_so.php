@@ -3,8 +3,6 @@ $title = 'Báo chỉ số điện nước (AI)';
 require_once 'frontend/views/Layouts/header.php';
 ?>
 
-<!-- Nạp Tesseract.js qua CDN để hỗ trợ AI OCR client mượt mà không cần API key -->
-<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 
 <div class="page-header">
   <div class="page-title">
@@ -239,31 +237,12 @@ async function handleImageUpload(input, type) {
   imgElem.src = URL.createObjectURL(file);
   statusElem.innerHTML = `<span style="color:var(--accent);">🤖 AI đang phân tích mặt số công tơ...</span>`;
 
-  // 1. Chạy OCR Client bằng Tesseract.js (nhanh, offline)
-  let ocrClientText = '';
-  try {
-    if (window.Tesseract) {
-      statusElem.innerHTML = `<span style="color:var(--accent);">🔍 Đang quét số qua AI Vision...</span>`;
-      const res = await Tesseract.recognize(file, 'eng', {
-        logger: m => {
-          if (m.status === 'recognizing text') {
-            statusElem.innerHTML = `<span>⏳ AI đang đọc số: ${Math.round(m.progress * 100)}%</span>`;
-          }
-        }
-      });
-      ocrClientText = res.data.text || '';
-    }
-  } catch(err) {
-    console.warn('Tesseract fallback:', err);
-  }
-
-  // 2. Gửi ảnh lên server lưu trữ, nhận diện AI Vision và tự động tạo hóa đơn
+  // Gửi ảnh lên server: lưu ảnh, AI đọc số (2 lần đối chiếu) và (nếu bật + đã chắc chắn) tự tạo hóa đơn
   const autoCreateChk = document.getElementById('auto_create_invoice');
   const formData = new FormData();
   formData.append('meter_image', file);
   formData.append(type === 'dien' ? 'anh_dien' : 'anh_nuoc', file);
   formData.append('type', type);
-  formData.append('ocr_text', ocrClientText);
   formData.append('phong_id', '<?= (int)($phong['id'] ?? 0) ?>');
   formData.append('thang', document.getElementById('sel_thang').value);
   formData.append('nam', '<?= (int)date('Y') ?>');
@@ -282,22 +261,22 @@ async function handleImageUpload(input, type) {
     if (data.ok) {
       pathInput.value = data.file_path;
       const readingVal = (data.chi_so_moi !== undefined && data.chi_so_moi !== null) ? data.chi_so_moi : data.reading;
-      if (readingVal !== null && readingVal > 0) {
+      if (data.doc_duoc !== false && readingVal !== null && readingVal > 0) {
         valInput.value = readingVal;
         const oldVal = (data.chi_so_cu !== undefined && data.chi_so_cu !== null) ? parseFloat(data.chi_so_cu) : 0;
         const usedVal = Math.max(0, readingVal - oldVal).toFixed(1);
         const unit = type === 'dien' ? 'kWh' : 'm³';
-        const confPct = data.do_tin_cay ? Math.round(data.do_tin_cay * 100) : 95;
-        statusElem.innerHTML = `<span style="color:var(--green);font-weight:700;">✅ AI đọc công tơ mới: ${readingVal} ${unit} − Số cũ đã nhớ: ${oldVal} ${unit} = Tiêu thụ: ${usedVal} ${unit} (${confPct}%)</span>`;
-      } else {
-        // Nếu AI chưa tự tin 100%, thử bóc tách số từ text client
-        const nums = ocrClientText.match(/\b\d{3,6}\b/);
-        if (nums && nums[0]) {
-          valInput.value = parseFloat(nums[0]);
-          statusElem.innerHTML = `<span style="color:var(--green);font-weight:700;">✅ Nhận diện được số: ${nums[0]} (vui lòng kiểm tra lại)</span>`;
+        const confPct = data.do_tin_cay ? Math.round(data.do_tin_cay * 100) : 0;
+        if (data.can_kiem_tra) {
+          statusElem.innerHTML = `<span style="color:var(--amber);font-weight:700;">⚠️ AI đọc được ${readingVal} ${unit} nhưng CHƯA CHẮC CHẮN. Hãy nhìn ảnh, đối chiếu từng chữ số và sửa lại nếu sai.</span>`
+            + `<div style="font-size:11px;margin-top:3px;">${data.ghi_chu || ''}</div>`;
         } else {
-          statusElem.innerHTML = `<span style="color:var(--amber);">⚠️ Đã lưu ảnh. Vui lòng nhìn ảnh phía trên và tự nhập chỉ số nếu AI chưa đọc rõ.</span>`;
+          statusElem.innerHTML = `<span style="color:var(--green);font-weight:700;">✅ AI đọc công tơ mới: ${readingVal} ${unit} − Số cũ: ${oldVal} ${unit} = Tiêu thụ: ${usedVal} ${unit} (độ tin cậy ${confPct}%, AI đọc chắc chắn)</span>`;
         }
+      } else {
+        // Không đọc được: không tự điền số. Người thuê nhìn ảnh và nhập tay.
+        statusElem.innerHTML = `<span style="color:var(--amber);font-weight:700;">⚠️ ${data.ghi_chu || 'AI chưa đọc được số trên ảnh.'} Vui lòng nhìn ảnh phía trên và tự nhập chỉ số.</span>`;
+        valInput.focus();
       }
 
       if (data.invoice && data.invoice.ok) {

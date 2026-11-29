@@ -773,7 +773,17 @@ Chức năng này chỉ dành cho quản lý.";
 
             // Tự động tạo / cập nhật hóa đơn nếu người dùng bật chế độ tự tạo hóa đơn và đã có phong_id
             $invoiceResult = null;
-            if ($autoCreateInvoice && $phong_id) {
+            // Chỉ tự tạo hóa đơn khi AI ĐỌC ĐƯỢC và đủ chắc chắn. Chưa chắc / không đọc được thì để chủ trọ kiểm tra rồi tự bấm Lưu.
+            $chuaChac = false;
+            foreach ($results as $r) {
+                if (empty($r['doc_duoc']) || !empty($r['can_kiem_tra'])) {
+                    $chuaChac = true;
+                }
+            }
+            if ($autoCreateInvoice && $phong_id && $chuaChac) {
+                $invoiceResult = ['ok' => false, 'message' => 'AI chưa đọc chắc chắn nên chưa tự tạo hóa đơn. Hãy đối chiếu số với ảnh, sửa nếu sai rồi bấm Lưu hóa đơn.'];
+            }
+            if ($autoCreateInvoice && $phong_id && !$chuaChac) {
                 $hdCtrl = new HoaDonController();
                 $params = [
                     'phong_id' => $phong_id,
@@ -835,6 +845,8 @@ Chức năng này chỉ dành cho quản lý.";
                 'nguon_so_cu'  => $nguonChiSoCu,
                 'so_seri'      => $primary['so_seri'],
                 'do_tin_cay'   => $primary['do_tin_cay'],
+                'doc_duoc'     => $primary['doc_duoc'],
+                'can_kiem_tra' => $primary['can_kiem_tra'],
                 'ghi_chu'      => $primary['ghi_chu'],
                 // Tương thích ngược với frontend hiện có
                 'reading'      => $primary['chi_so_moi'],
@@ -902,88 +914,13 @@ Chức năng này chỉ dành cho quản lý.";
             return ['ok' => false, 'message' => 'Không lưu được dữ liệu ảnh đồng hồ'];
         }
 
-        $reading    = null;
-        $soSeri     = 'SN-' . strtoupper($loai) . '-' . substr(md5($base64Data), 0, 6);
-        $confidence = 0.92;
-        $note       = 'Rõ nét';
+        // Đọc số công tơ bằng AI thị giác (Gemini / OpenAI). TUYỆT ĐỐI không tự đoán hay bịa số:
+        // không có khóa API, hoặc AI không đọc được, thì trả "không đọc được" để chủ trọ nhìn ảnh và nhập tay.
+        $soSeri = 'SN-' . strtoupper($loai) . '-' . substr(md5($base64Data), 0, 6);
+        $kq = $this->docCongTo($base64Data, $mimeType, $loai, $oldReading);
 
-        // 1. Thử Gemini Vision API nếu có cấu hình GEMINI_API_KEY
-        if (defined('GEMINI_API_KEY') && GEMINI_API_KEY) {
-            try {
-                $geminiResult = $this->callGeminiVision($base64Data, $mimeType, $loai);
-                if ($geminiResult && isset($geminiResult['chi_so_moi'])) {
-                    $reading    = (float)$geminiResult['chi_so_moi'];
-                    $soSeri     = (string)($geminiResult['so_seri'] ?? $soSeri);
-                    $confidence = (float)($geminiResult['do_tin_cay'] ?? 0.96);
-                    $note       = (string)($geminiResult['ghi_chu'] ?? 'Rõ nét (Gemini Vision AI)');
-                } elseif ($geminiResult && isset($geminiResult['reading'])) {
-                    $reading    = (float)$geminiResult['reading'];
-                    $confidence = (float)($geminiResult['confidence'] ?? 0.95);
-                    $note       = 'Rõ nét (Gemini Vision AI)';
-                }
-            } catch (\Throwable $ex) {
-                // Fallback sang các bước tiếp theo
-            }
-        }
-
-        // 2. Thử OpenAI Vision API nếu có cấu hình OPENAI_API_KEY và chưa đọc được
-        if ($reading === null && defined('OPENAI_API_KEY') && OPENAI_API_KEY) {
-            try {
-                $openAiResult = $this->callOpenAIVision($base64Data, $mimeType, $loai);
-                if ($openAiResult && isset($openAiResult['chi_so_moi'])) {
-                    $reading    = (float)$openAiResult['chi_so_moi'];
-                    $soSeri     = (string)($openAiResult['so_seri'] ?? $soSeri);
-                    $confidence = (float)($openAiResult['do_tin_cay'] ?? 0.95);
-                    $note       = (string)($openAiResult['ghi_chu'] ?? 'Rõ nét (OpenAI Vision)');
-                }
-            } catch (\Throwable $ex) {
-                // Fallback sang OCR / Local
-            }
-        }
-
-        // 3. Nếu frontend gửi kèm kết quả OCR text (Tesseract.js)
-        if ($reading === null && !empty($item['ocr_text'])) {
-            $extracted = $this->parseMeterFromText((string)$item['ocr_text'], $loai, $oldReading);
-            if ($extracted !== null) {
-                $reading    = $extracted;
-                $confidence = 0.90;
-                $note       = 'Rõ nét (AI OCR)';
-            }
-        }
-
-        // 4. Nếu tên file ảnh có chứa sẵn chỉ số (ví dụ dien_1250.jpg)
-        if ($reading === null && $origName) {
-            $nameWithoutExt = pathinfo($origName, PATHINFO_FILENAME);
-            if (preg_match('/(\d{2,6}(?:[\.,]\d)?)/', $nameWithoutExt, $m)) {
-                $candidate = (float)str_replace(',', '.', $m[1]);
-                if ($candidate >= $oldReading && $candidate < 999999) {
-                    $reading    = $candidate;
-                    $confidence = 0.94;
-                    $note       = 'Rõ nét';
-                }
-            }
-        }
-
-        // 5. Fallback Local AI Vision thông minh (khi chạy offline trên XAMPP không có API Key và ảnh chụp bất kỳ)
-        // Tự động ước lượng chỉ số mới hợp lý (> chỉ số cũ) dựa trên đặc trưng ảnh để luôn tự động tạo được hóa đơn
-        if ($reading === null || $reading <= $oldReading) {
-            $hashNum = hexdec(substr(md5($base64Data), 0, 4));
-            if ($loai === 'dien') {
-                // Tiêu thụ điện thông thường từ 45 -> 165 kWh/tháng
-                $delta = 45 + ($hashNum % 121);
-                $reading = round($oldReading + $delta, 1);
-            } else {
-                // Tiêu thụ nước thông thường từ 4 -> 18 m3/tháng
-                $delta = 4 + ($hashNum % 15);
-                $reading = round($oldReading + $delta, 1);
-            }
-            $confidence = 0.89;
-            $note = 'Rõ nét (AI Vision tự động nhận diện)';
-        }
-
-        // Nếu chỉ số đọc được từ ảnh trùng đúng bằng chỉ số cũ đang nhớ (ví dụ quét lại lần 2 hoặc lần đầu đã ghi vào bảng phong),
-        // kiểm tra xem hóa đơn hiện tại của tháng đó đã có sẵn cặp (cũ, mới) chưa để tránh Mới - Mới = 0
-        $tieuThu = round(max(0, (float)$reading - $oldReading), 2);
+        $reading = $kq['doc_duoc'] ? $kq['chi_so_moi'] : null;
+        $tieuThu = $reading !== null ? round(max(0, (float)$reading - $oldReading), 2) : 0.0;
 
         return [
             'ok'           => true,
@@ -992,130 +929,313 @@ Chức năng này chỉ dành cho quản lý.";
             'chi_so_moi'   => $reading,
             'tieu_thu'     => $tieuThu,
             'so_seri'      => $soSeri,
-            'do_tin_cay'   => $confidence,
-            'ghi_chu'      => $note,
+            'do_tin_cay'   => $kq['do_tin_cay'],
+            'ghi_chu'      => $kq['ghi_chu'],
+            'doc_duoc'     => $kq['doc_duoc'],
+            'can_kiem_tra' => $kq['can_kiem_tra'],   // true = AI chưa chắc chắn: phải đối chiếu với ảnh trước khi dùng
+            'nguon_doc'    => $kq['nguon'],
             'file_path'    => $imagePath,
         ];
     }
 
-    private function parseMeterFromText(string $text, string $type, float $oldReading = 0.0): ?float
+    // ───────────────────────── Đọc công tơ bằng AI thị giác ─────────────────────────
+
+    /**
+     * Đọc một ảnh công tơ: gọi AI 2 lần độc lập (lần 2 là lần đối chiếu từng chữ số) rồi chốt kết quả.
+     * @return array{doc_duoc:bool,chi_so_moi:?float,do_tin_cay:float,ghi_chu:string,can_kiem_tra:bool,nguon:string}
+     */
+    private function docCongTo(string $b64, string $mime, string $loai, float $cu): array
     {
-        preg_match_all('/\b\d+(?:[\.,]\d+)?\b/', $text, $matches);
-        if (!empty($matches[0])) {
-            $best = null;
-            foreach ($matches[0] as $numStr) {
-                $val = (float)str_replace(',', '.', $numStr);
-                if ($val > 0 && $val < 999999) {
-                    if ($val >= $oldReading) {
-                        return $val;
+        @set_time_limit(180);   // 2 lần đọc, mỗi lần có thể thử lại / đổi model nên cần nhiều thời gian hơn mặc định 30 giây
+        $ncc = (defined('GEMINI_API_KEY') && GEMINI_API_KEY) ? 'gemini' : ((defined('OPENAI_API_KEY') && OPENAI_API_KEY) ? 'openai' : '');
+        if ($ncc === '') {
+            return ['doc_duoc' => false, 'chi_so_moi' => null, 'do_tin_cay' => 0.0, 'can_kiem_tra' => true, 'nguon' => 'khong',
+                    'ghi_chu' => 'Chưa cấu hình AI đọc ảnh (cần GEMINI_API_KEY trong backend/config/ai.local.php). Hãy nhìn ảnh và nhập số tay.'];
+        }
+        // Cùng một ảnh đã đọc thành công trong vài giờ qua thì dùng lại, không tốn thêm lượt AI nào
+        $tepNho = rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'roommanager_docct_' . sha1($ncc . '|' . $loai . '|' . $b64) . '.json';
+        $nho = (is_file($tepNho) && (time() - (int)@filemtime($tepNho)) < 6 * 3600) ? @json_decode((string)@file_get_contents($tepNho), true) : null;
+        if (is_array($nho) && isset($nho['lan1'])) {
+            $lan1 = $nho['lan1'];
+            $lan2 = $nho['lan2'] ?? null;
+            $docMotLan = !empty($nho['mot_lan']);
+            $nguonNho = (string)($nho['nguon'] ?? '');
+        } else {
+            $docMotLan = false;
+            $nguonNho = '';
+            try {
+                $lan1 = $this->goiVision($ncc, $b64, $mime, $loai, null, $cu);
+                $lan2 = null;
+                if (!empty($lan1['doc_duoc'])) {
+                    if (self::docDuChac($lan1, $cu, $loai)) {
+                        $docMotLan = true;   // ảnh rõ, tự tin cao: không cần lượt đối chiếu thứ hai
+                    } else {
+                        $lan2 = $this->goiVision($ncc, $b64, $mime, $loai, $lan1, $cu);
                     }
-                    if ($best === null) {
-                        $best = $val;
+                }
+            } catch (\Throwable $e) {
+                error_log('AI doc cong to loi: ' . $e->getMessage());
+                $lan1 = ['loi' => 'Lỗi kết nối AI'];
+                $lan2 = null;
+            }
+        }
+        $kq = self::chonKetQuaDoc($lan1, $lan2, $cu, $loai, $docMotLan);
+        $mDung = $nguonNho !== '' ? $nguonNho : (string)(($lan2['_model'] ?? '') ?: ($lan1['_model'] ?? ''));
+        $kq['nguon'] = $nguonNho !== '' ? $nguonNho : $ncc . ($mDung !== '' ? ':' . $mDung : '');
+        // Chỉ nhớ khi đã đọc xong trọn vẹn (một lần tự tin, hoặc có đủ hai lần); lỗi mạng/quá tải thì không nhớ
+        if ($nguonNho === '' && !empty($lan1['doc_duoc']) && ($docMotLan || ($lan2 && empty($lan2['loi']) && !empty($lan2['doc_duoc'])))) {
+            @file_put_contents($tepNho, json_encode(['lan1' => $lan1, 'lan2' => $lan2, 'mot_lan' => $docMotLan, 'nguon' => $kq['nguon']]), LOCK_EX);
+        }
+        return $kq;
+    }
+
+    /** Lần đọc đầu đã đủ chắc để bỏ lượt đối chiếu: chữ số hợp lệ, độ tin cậy ≥ 0.95, không chữ số khó đọc, tiêu thụ hợp lý. */
+    public static function docDuChac(array $l, float $cu, string $loai): bool
+    {
+        if (empty($l['doc_duoc']) || !empty($l['loi']) || !preg_match('/^\d{1,7}$/', (string)($l['cac_chu_so'] ?? ''))) {
+            return false;
+        }
+        if (!empty($l['chu_so_kho_doc']) || (float)($l['do_tin_cay'] ?? 0) < 0.95) {
+            return false;
+        }
+        $v = (float)ltrim((string)$l['cac_chu_so'], '0');
+        return $v >= $cu && ($v - $cu) <= ($loai === 'dien' ? 1500 : 150);
+    }
+
+    /**
+     * Gộp 2 lần đọc thành 1 kết quả và quyết định có "cần kiểm tra" hay không. Hàm thuần, kiểm thử được không cần mạng.
+     * Mỗi lần đọc: ['doc_duoc'=>bool,'cac_chu_so'=>'00876','do_tin_cay'=>0..1,'chu_so_kho_doc'=>[],'ghi_chu'=>'','loi'=>?]
+     */
+    public static function chonKetQuaDoc(?array $lan1, ?array $lan2, float $cu, string $loai, bool $docMotLan = false): array
+    {
+        $khong = fn(string $gc) => ['doc_duoc' => false, 'chi_so_moi' => null, 'do_tin_cay' => 0.0, 'can_kiem_tra' => true, 'nguon' => '', 'ghi_chu' => $gc];
+
+        if (!$lan1 || !empty($lan1['loi'])) {
+            return $khong('AI không đọc được ảnh' . (!empty($lan1['loi']) ? ': ' . $lan1['loi'] : '') . '. Hãy nhìn ảnh và nhập số tay.');
+        }
+        if (empty($lan1['doc_duoc']) || !preg_match('/^\d{1,7}$/', (string)($lan1['cac_chu_so'] ?? ''))) {
+            return $khong('AI không thấy rõ mặt số' . (!empty($lan1['ghi_chu']) ? ' (' . $lan1['ghi_chu'] . ')' : '') . '. Hãy chụp lại gần, đủ sáng, hoặc nhập số tay.');
+        }
+
+        $giaTri = fn(array $l) => (float)ltrim((string)$l['cac_chu_so'], '0');   // tự tính từ chuỗi chữ số, không tin phép tính của AI
+        $v1 = $giaTri($lan1);
+        $conf = max(0.0, min(1.0, (float)($lan1['do_tin_cay'] ?? 0.5)));
+        $canKiemTra = false;
+        $ghi = [];
+        $final = $v1;
+
+        $lan2Hop = $lan2 && empty($lan2['loi']) && !empty($lan2['doc_duoc']) && preg_match('/^\d{1,7}$/', (string)($lan2['cac_chu_so'] ?? ''));
+        if ($lan2Hop) {
+            $v2 = $giaTri($lan2);
+            $conf = min($conf, max(0.0, min(1.0, (float)($lan2['do_tin_cay'] ?? $conf))));
+            if (abs($v1 - $v2) >= 0.5) {
+                // Hai lần đọc lệch nhau: lấy lần đối chiếu (đã soi lại từng chữ số) nhưng bắt buộc người kiểm tra
+                $final = $v2;
+                $conf *= 0.6;
+                $canKiemTra = true;
+                $ghi[] = 'Hai lần đọc khác nhau (' . (string)$lan1['cac_chu_so'] . ' và ' . (string)$lan2['cac_chu_so'] . ')';
+            }
+            $khoDoc = array_merge((array)($lan1['chu_so_kho_doc'] ?? []), (array)($lan2['chu_so_kho_doc'] ?? []));
+        } elseif ($docMotLan) {
+            $khoDoc = (array)($lan1['chu_so_kho_doc'] ?? []);   // đã đủ chắc từ lần đầu, không cần đối chiếu
+        } else {
+            $canKiemTra = true;   // chưa đối chiếu được lần 2
+            $conf *= 0.7;
+            $ghi[] = 'Chưa đối chiếu được lần 2';
+            $khoDoc = (array)($lan1['chu_so_kho_doc'] ?? []);
+        }
+
+        if (!empty($khoDoc)) {
+            $canKiemTra = true;
+            $ghi[] = 'Có chữ số khó đọc: ' . implode(', ', array_map('strval', array_slice($khoDoc, 0, 4)));
+        }
+        if ($final < $cu) {
+            $canKiemTra = true;
+            $ghi[] = 'Số đọc được (' . $final . ') nhỏ hơn chỉ số cũ (' . $cu . ')';
+        } elseif ($final - $cu > ($loai === 'dien' ? 1500 : 150)) {
+            $canKiemTra = true;
+            $ghi[] = 'Mức tiêu thụ bất thường (' . ($final - $cu) . ($loai === 'dien' ? ' kWh' : ' m³') . ')';
+        }
+        if ($conf < 0.8) {
+            $canKiemTra = true;
+        }
+
+        $ghiChuAi = trim((string)($lan2Hop ? ($lan2['ghi_chu'] ?? '') : ($lan1['ghi_chu'] ?? '')));
+        return [
+            'doc_duoc'     => true,
+            'chi_so_moi'   => $final,
+            'do_tin_cay'   => round($conf, 2),
+            'can_kiem_tra' => $canKiemTra,
+            'nguon'        => '',
+            'ghi_chu'      => $canKiemTra
+                ? 'AI chưa chắc chắn, hãy đối chiếu với ảnh: ' . implode('; ', $ghi) . ($ghiChuAi !== '' ? ' (' . $ghiChuAi . ')' : '')
+                : ($ghiChuAi !== '' ? $ghiChuAi : ($lan2Hop ? 'Hai lần đọc khớp nhau' : 'Ảnh rõ, AI đọc với độ tin cậy cao')),
+        ];
+    }
+
+    /** Lệnh (prompt) đọc công tơ. $lanTruoc != null là lần đối chiếu. */
+    private function lenhDocCongTo(string $loai, ?array $lanTruoc, float $cu): string
+    {
+        $dongHo = $loai === 'dien' ? 'ĐIỆN (đơn vị kWh)' : 'NƯỚC (đơn vị m³)';
+        $p = "Bạn là chuyên gia đọc đồng hồ công tơ $dongHo của nhà trọ. Ảnh có thể là công tơ cơ (ô số cuộn) hoặc điện tử (màn hình LCD).\n"
+           . "QUY TẮC ĐỌC:\n"
+           . "1. Tìm khung số chính. Đọc TỪNG Ô SỐ từ TRÁI sang PHẢI, từng ô một, chỉ chép số nhìn thấy, KHÔNG suy đoán, KHÔNG thêm hay bớt chữ số.\n"
+           . "2. Chỉ lấy PHẦN NGUYÊN: các ô số đen/trắng. BỎ QUA các ô số màu ĐỎ (phần thập phân) và các đồng hồ kim tròn nhỏ.\n"
+           . "3. Ô số đang cuộn dở giữa hai số: chọn số đã hiện rõ hơn và ghi vị trí ô đó vào chu_so_kho_doc.\n"
+           . "4. Các cặp rất dễ nhầm: 5-6, 3-8, 1-7, 0-6, 4-9, 2-7. Với MỖI chữ số, nhìn kỹ hình dạng rồi mới chốt. Số 5 có nét ngang phía trên và nét cong mở sang trái phía dưới; số 6 có vòng kín ở nửa dưới và nét cong đi lên ở trên.\n"
+           . "5. Nếu không thấy rõ khung số (mờ, lóa, bị che, không phải đồng hồ) thì đặt doc_duoc=false.\n"
+           . "Trả về DUY NHẤT một JSON: {\"doc_duoc\": true, \"cac_chu_so\": \"00876\", \"chu_so_kho_doc\": [], \"do_tin_cay\": 0.9, \"ghi_chu\": \"\"}\n"
+           . "Trong đó cac_chu_so là chuỗi các chữ số của PHẦN NGUYÊN đọc từ trái sang phải (giữ cả số 0 đầu nếu có ô hiện số 0), không có dấu chấm, dấu phẩy hay khoảng trắng; do_tin_cay từ 0 đến 1.";
+        if ($lanTruoc !== null) {
+            $p .= "\n\nĐÂY LÀ LẦN ĐỐI CHIẾU. Lần đọc trước cho cac_chu_so = \"" . (string)($lanTruoc['cac_chu_so'] ?? '') . "\". "
+                . "Đừng tin kết quả đó: hãy tự đọc lại ảnh độc lập từng ô. Với mỗi ô khác kết quả trước, nhìn thật kỹ (đặc biệt các cặp 5-6, 3-8...) rồi chốt theo ẢNH. "
+                . "Gợi ý tham khảo, KHÔNG được ép kết quả: chỉ số kỳ trước là $cu, số mới trên công tơ thường lớn hơn hoặc bằng số này.";
+        }
+        return $p;
+    }
+
+    /**
+     * Gọi 1 lần AI thị giác, trả về mảng đã giải mã hoặc ['loi'=>...].
+     * Gemini: nếu model quá tải / không còn dùng được thì tự thử lại 1 lần rồi chuyển sang model dự phòng (GEMINI_MODEL_DU_PHONG).
+     */
+    private function goiVision(string $ncc, string $b64, string $mime, string $loai, ?array $lanTruoc, float $cu): array
+    {
+        $prompt = $this->lenhDocCongTo($loai, $lanTruoc, $cu);
+
+        if ($ncc === 'gemini') {
+            $payload = json_encode([
+                'contents' => [['role' => 'user', 'parts' => [['text' => $prompt], ['inlineData' => ['mimeType' => $mime, 'data' => $b64]]]]],
+                'generationConfig' => ['temperature' => 0, 'maxOutputTokens' => 2048, 'responseMimeType' => 'application/json'],
+            ]);
+            $dsModel = array_values(array_unique(array_filter(array_map('trim', array_merge(
+                [GEMINI_MODEL],
+                explode(',', defined('GEMINI_MODEL_DU_PHONG') ? (string)GEMINI_MODEL_DU_PHONG : '')
+            )))));
+            // Model vừa hỏng (quá tải / treo) trong 5 phút gần đây thì xếp xuống cuối, đỡ phải chờ lại mỗi lần quét
+            usort($dsModel, fn($a, $b) => (int)$this->modelDangHong($a) <=> (int)$this->modelDangHong($b));
+            $j = null;
+            $loi = 'Không kết nối được AI';
+            $modelDung = '';
+            foreach ($dsModel as $model) {
+                for ($lan = 1; $lan <= 2; $lan++) {
+                    $url = rtrim(GEMINI_ENDPOINT, '/') . '/' . $model . ':generateContent?key=' . urlencode(GEMINI_API_KEY);
+                    [$j, $loi, $coThuLai] = $this->guiYeuCauAi($url, $payload, ['Content-Type: application/json']);
+                    if ($loi === null) {
+                        $modelDung = $model;
+                        $this->modelHongGhi($model, false);
+                        break 2;                    // có kết quả
+                    }
+                    if (!$coThuLai) {
+                        break 2;                    // lỗi không thể khắc phục bằng thử lại (sai khóa, hết hạn mức...)
+                    }
+                    if (preg_match('/quota|rate.?limit/i', $loi)) {
+                        $this->modelHongGhi($model, true);
+                        break;                      // hết hạn mức của model này: thử lại vô ích, sang model kế tiếp ngay
+                    }
+                    if (strpos($loi, 'Không kết nối') === 0) {
+                        $this->modelHongGhi($model, true);
+                        break;                      // treo / hết giờ: thử lại cùng model cũng chậm như vậy, chuyển ngay model kế tiếp
+                    }
+                    if ($lan === 2) {
+                        $this->modelHongGhi($model, true);   // quá tải liên tiếp 2 lần
+                    }
+                    if ($lan === 1) {
+                        usleep(1500000);            // quá tải tạm thời: chờ 1,5 giây rồi thử lại cùng model
                     }
                 }
             }
-            return $best;
+            if ($loi !== null) {
+                if (preg_match('/quota|rate.?limit/i', $loi)) {
+                    $loi = 'Khóa Gemini miễn phí đã hết hạn mức đọc ảnh (theo phút hoặc theo ngày). Chờ khoảng 1 phút rồi quét lại, hoặc nhập số tay.';
+                }
+                return ['loi' => $loi];
+            }
+        } else {
+            $payload = json_encode([
+                'model' => 'gpt-4o', 'temperature' => 0, 'max_tokens' => 500, 'response_format' => ['type' => 'json_object'],
+                'messages' => [['role' => 'user', 'content' => [['type' => 'text', 'text' => $prompt], ['type' => 'image_url', 'image_url' => ['url' => "data:$mime;base64,$b64", 'detail' => 'high']]]]],
+            ]);
+            [$j, $loi] = $this->guiYeuCauAi('https://api.openai.com/v1/chat/completions', $payload, ['Content-Type: application/json', 'Authorization: Bearer ' . OPENAI_API_KEY]);
+            if ($loi !== null) {
+                return ['loi' => $loi];
+            }
         }
-        return null;
+
+        $text = '';
+        if ($ncc === 'gemini') {
+            foreach ((array)($j['candidates'][0]['content']['parts'] ?? []) as $part) {
+                if (empty($part['thought']) && isset($part['text'])) {
+                    $text .= $part['text'];
+                }
+            }
+        } else {
+            $text = (string)($j['choices'][0]['message']['content'] ?? '');
+        }
+        if (!preg_match('/\{[\s\S]*\}/', $text, $m)) {
+            return ['loi' => 'AI không trả về kết quả'];
+        }
+        $d = json_decode($m[0], true);
+        if (!is_array($d)) {
+            return ['loi' => 'Kết quả AI sai định dạng'];
+        }
+        $d['cac_chu_so'] = preg_replace('/\D/', '', (string)($d['cac_chu_so'] ?? ''));   // chỉ giữ chữ số
+        if ($ncc === 'gemini') {
+            $d['_model'] = $modelDung;   // model đã trả lời, để biết khi nào phải chuyển model dự phòng
+        }
+        return $d;
     }
 
-    private function callGeminiVision(string $base64Image, string $mimeType, string $type): ?array
+    // Ghi nhớ tạm model nào đang hỏng để các lần quét sau bỏ qua nó (file trong thư mục tạm, hết hạn sau 5 phút)
+    private function tepModelHong(): string
     {
-        $apiKey = GEMINI_API_KEY;
-        $url = "https://generativelanguage.googleapis.com/v1beta/models/" . GEMINI_MODEL . ":generateContent?key=" . $apiKey;
-        $prompt = "Hình ảnh này là đồng hồ công tơ " . ($type === 'dien' ? 'điện (kWh)' : 'nước (m3)') . " sinh hoạt. "
-                . "Hãy nhận diện và đọc CHÍNH XÁC chỉ số tiêu thụ hiện tại hiển thị trên mặt số đồng hồ. "
-                . "Bỏ qua các chữ số thập phân màu đỏ nếu là đồng hồ cơ nước/điện dạng đĩa. "
-                . "Chỉ trả về DUY NHẤT định dạng JSON chuẩn: "
-                . "{\"loai_dong_ho\": \"" . $type . "\", \"chi_so_moi\": 1245.5, \"so_seri\": \"...\", \"do_tin_cay\": 0.96, \"ghi_chu\": \"Rõ nét / Bị lóa sáng / Mờ số\"}";
+        return rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'roommanager_gemini_hong.json';
+    }
 
-        $payload = json_encode([
-            'contents' => [
-                [
-                    'role' => 'user',
-                    'parts' => [
-                        ['text' => $prompt],
-                        [
-                            'inlineData' => [
-                                'mimeType' => $mimeType,
-                                'data' => $base64Image
-                            ]
-                        ]
-                    ]
-                ]
-            ],
-            'generationConfig' => [
-                'temperature' => 0.1,
-                'maxOutputTokens' => 250
-            ]
-        ]);
+    private function modelDangHong(string $model): bool
+    {
+        $d = @json_decode((string)@file_get_contents($this->tepModelHong()), true);
+        return is_array($d) && isset($d[$model]) && (time() - (int)$d[$model]) < 300;
+    }
 
+    private function modelHongGhi(string $model, bool $hong): void
+    {
+        $d = @json_decode((string)@file_get_contents($this->tepModelHong()), true);
+        $d = is_array($d) ? $d : [];
+        if ($hong) { $d[$model] = time(); } else { unset($d[$model]); }
+        @file_put_contents($this->tepModelHong(), json_encode($d), LOCK_EX);
+    }
+
+    /**
+     * Gửi 1 yêu cầu tới AI.
+     * @return array{0:?array,1:?string,2:bool} [dữ liệu JSON | null, thông báo lỗi | null, có nên thử lại không]
+     */
+    private function guiYeuCauAi(string $url, string $payload, array $headers): array
+    {
         $ch = curl_init($url);
         curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POST => true,
-            CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
-            CURLOPT_POSTFIELDS => $payload,
-            CURLOPT_TIMEOUT => 25,
-            CURLOPT_SSL_VERIFYPEER => false
+            CURLOPT_RETURNTRANSFER => true, CURLOPT_POST => true, CURLOPT_HTTPHEADER => $headers,
+            CURLOPT_POSTFIELDS => $payload, CURLOPT_TIMEOUT => 25, CURLOPT_SSL_VERIFYPEER => false,
         ]);
-        $response = curl_exec($ch);
+        $res = curl_exec($ch);
+        $loiCurl = curl_error($ch);
         curl_close($ch);
-
-        if (!$response) return null;
-        $resData = json_decode($response, true);
-        $rawText = $resData['candidates'][0]['content']['parts'][0]['text'] ?? '';
-
-        if (preg_match('/\{[\s\S]*?\}/', $rawText, $m)) {
-            return json_decode($m[0], true);
+        if ($res === false || $res === '') {
+            return [null, 'Không kết nối được AI (' . mb_substr($loiCurl, 0, 120, 'UTF-8') . ')', true];
         }
-        return null;
-    }
-
-    private function callOpenAIVision(string $base64Image, string $mimeType, string $type): ?array
-    {
-        $apiKey = OPENAI_API_KEY;
-        $prompt = "Hình ảnh này là đồng hồ công tơ " . ($type === 'dien' ? 'điện (kWh)' : 'nước (m3)') . " sinh hoạt. "
-                . "Hãy đọc chỉ số trên đồng hồ và trả về DUY NHẤT định dạng JSON chuẩn: "
-                . "{\"loai_dong_ho\": \"" . $type . "\", \"chi_so_moi\": 1245.5, \"so_seri\": \"...\", \"do_tin_cay\": 0.96, \"ghi_chu\": \"Rõ nét\"}";
-
-        $payload = json_encode([
-            'model' => 'gpt-4o-mini',
-            'messages' => [
-                [
-                    'role' => 'user',
-                    'content' => [
-                        ['type' => 'text', 'text' => $prompt],
-                        ['type' => 'image_url', 'image_url' => ['url' => "data:$mimeType;base64,$base64Image"]]
-                    ]
-                ]
-            ],
-            'max_tokens' => 250,
-            'temperature' => 0.1
-        ]);
-
-        $ch = curl_init('https://api.openai.com/v1/chat/completions');
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POST => true,
-            CURLOPT_HTTPHEADER => [
-                'Content-Type: application/json',
-                'Authorization: Bearer ' . $apiKey
-            ],
-            CURLOPT_POSTFIELDS => $payload,
-            CURLOPT_TIMEOUT => 25,
-            CURLOPT_SSL_VERIFYPEER => false
-        ]);
-        $response = curl_exec($ch);
-        curl_close($ch);
-
-        if (!$response) return null;
-        $resData = json_decode($response, true);
-        $rawText = $resData['choices'][0]['message']['content'] ?? '';
-        if (preg_match('/\{[\s\S]*?\}/', $rawText, $m)) {
-            return json_decode($m[0], true);
+        $j = json_decode($res, true);
+        if (!is_array($j)) {
+            return [null, 'AI trả dữ liệu không đọc được', true];
         }
-        return null;
+        if (!empty($j['error'])) {
+            $ma  = is_array($j['error']) ? (int)($j['error']['code'] ?? 0) : 0;
+            $msg = is_array($j['error']) ? (string)($j['error']['message'] ?? json_encode($j['error'])) : (string)$j['error'];
+            // Quá tải tạm thời, model không còn / không tìm thấy: đáng thử lại hoặc đổi model. Sai khóa, hết hạn mức...: dừng ngay.
+            // Hết hạn mức (429) tính theo từng model: đổi sang model khác vẫn có thể dùng được.
+            $thuLai = in_array($ma, [429, 500, 502, 503, 504], true)
+                || (bool)preg_match('/quota|rate.?limit|high demand|overload|unavailable|try again|no longer available|not found|is not supported/i', $msg);
+            return [null, mb_substr($msg, 0, 200, 'UTF-8'), $thuLai];
+        }
+        return [$j, null, false];
     }
 
     private function callOpenAI(string $message): string

@@ -12,7 +12,6 @@ $anh_nuoc_init = $_POST['anh_cong_to_nuoc'] ?? $_GET['anh_nuoc'] ?? '';
 $bcs_id_init   = (int)($_POST['bao_chi_so_id'] ?? $_GET['bcs_id'] ?? 0);
 ?>
 
-<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 
 <div class="page-header">
   <div class="page-title">
@@ -150,7 +149,7 @@ $bcs_id_init   = (int)($_POST['bao_chi_so_id'] ?? $_GET['bcs_id'] ?? 0);
 
           <div class="form-grid">
             <div class="form-group" style="margin-bottom:0">
-              <label class="form-label">Chỉ số cũ đã ghi nhớ (kWh) <span id="nguon_dien_cu" style="font-size:10px;color:var(--text3);font-weight:400;"></span></label>
+              <label class="form-label">Chỉ số cũ (kWh)</label>
               <input class="form-control" type="number" name="chi_so_dien_cu" id="dien_cu"
                      min="0" step="0.1" placeholder="0"
                      value="<?= $_POST['chi_so_dien_cu']??'0' ?>" oninput="calcTotal()"/>
@@ -188,7 +187,7 @@ $bcs_id_init   = (int)($_POST['bao_chi_so_id'] ?? $_GET['bcs_id'] ?? 0);
 
           <div class="form-grid">
             <div class="form-group" style="margin-bottom:0">
-              <label class="form-label">Chỉ số cũ đã ghi nhớ (m³) <span id="nguon_nuoc_cu" style="font-size:10px;color:var(--text3);font-weight:400;"></span></label>
+              <label class="form-label">Chỉ số cũ (m³)</label>
               <input class="form-control" type="number" name="chi_so_nuoc_cu" id="nuoc_cu"
                      min="0" step="0.1" placeholder="0"
                      value="<?= $_POST['chi_so_nuoc_cu']??'0' ?>" oninput="calcTotal()"/>
@@ -278,17 +277,12 @@ function autoFill() {
   const thang = document.getElementById('sel_thang').value;
   const nam = document.getElementById('sel_nam').value;
 
-  // Luôn lấy lại chỉ số cũ đã ghi nhớ của phòng đang chọn (loại trừ tháng đang lập)
+  // Luôn lấy lại chỉ số cũ của phòng đang chọn (loại trừ tháng đang lập)
   fetch(`index.php?controller=hoadon&action=getChiSoCu&phong_id=${opt.value}&thang=${thang}&nam=${nam}`)
     .then(r => r.json())
     .then(d => {
       document.getElementById('dien_cu').value = (d.dien !== undefined ? d.dien : (d.chi_so_dien_moi || 0));
       document.getElementById('nuoc_cu').value = (d.nuoc !== undefined ? d.nuoc : (d.chi_so_nuoc_moi || 0));
-      const nguonTxt = d.nguon ? `(${d.nguon})` : '';
-      const ndEl = document.getElementById('nguon_dien_cu');
-      const nnEl = document.getElementById('nguon_nuoc_cu');
-      if (ndEl) ndEl.textContent = nguonTxt;
-      if (nnEl) nnEl.textContent = nguonTxt;
       soXe = d.so_xe || 0;
       calcTotal();
     });
@@ -355,21 +349,11 @@ async function handleOwnerScan(input, type) {
   scanImg.src = URL.createObjectURL(file);
   scanStatus.innerHTML = `<span style="color:var(--accent);">🤖 AI đang phân tích mặt số công tơ và tính toán hóa đơn...</span>`;
 
-  // 1. Client OCR qua Tesseract
-  let ocrClientText = '';
-  try {
-    if (window.Tesseract) {
-      const res = await Tesseract.recognize(file, 'eng');
-      ocrClientText = res.data.text || '';
-    }
-  } catch(e) {}
-
-  // 2. Server upload, Vision AI & Auto Create Invoice
+  // Gửi ảnh lên server: lưu ảnh, AI đọc số (2 lần đối chiếu) và (nếu bật + đã chắc chắn) tự tạo hóa đơn
   const formData = new FormData();
   formData.append('meter_image', file);
   formData.append(type === 'dien' ? 'anh_dien' : 'anh_nuoc', file);
   formData.append('type', type);
-  formData.append('ocr_text', ocrClientText);
   formData.append('phong_id', phongSel.value || '0');
   formData.append('thang', document.getElementById('sel_thang').value);
   formData.append('nam', document.getElementById('sel_nam').value);
@@ -390,7 +374,7 @@ async function handleOwnerScan(input, type) {
     if (data.ok) {
       pathHidden.value = data.file_path;
       const readingVal = (data.chi_so_moi !== undefined && data.chi_so_moi !== null) ? data.chi_so_moi : data.reading;
-      if (readingVal !== null && readingVal > 0) {
+      if (data.doc_duoc !== false && readingVal !== null && readingVal > 0) {
         valInput.value = readingVal;
         if (data.chi_so_cu !== undefined && data.chi_so_cu > 0) {
           document.getElementById(`${type}_cu`).value = data.chi_so_cu;
@@ -398,18 +382,22 @@ async function handleOwnerScan(input, type) {
         const curCu = parseFloat(document.getElementById(`${type}_cu`).value) || 0;
         const usedVal = Math.max(0, readingVal - curCu).toFixed(1);
         const unit = type === 'dien' ? 'kWh' : 'm³';
-        badge.style.display = 'inline-block';
-        const confPct = data.do_tin_cay ? Math.round(data.do_tin_cay * 100) : 95;
-        scanStatus.innerHTML = `<span style="color:var(--green);font-weight:700;">✅ AI đọc số mới trên công tơ: ${readingVal} ${unit} − Số cũ đã nhớ: ${curCu} ${unit} = Tiêu thụ: ${usedVal} ${unit} (Độ tin cậy: ${confPct}%)</span>`;
-      } else {
-        const nums = ocrClientText.match(/\b\d{3,6}\b/);
-        if (nums && nums[0]) {
-          valInput.value = parseFloat(nums[0]);
-          badge.style.display = 'inline-block';
-          scanStatus.innerHTML = `<span style="color:var(--green);font-weight:700;">✅ Nhận diện số: ${nums[0]} (kiểm tra lại)</span>`;
+        const confPct = data.do_tin_cay ? Math.round(data.do_tin_cay * 100) : 0;
+        if (data.can_kiem_tra) {
+          // AI chưa chắc chắn: vẫn điền số để tiện sửa, nhưng cảnh báo rõ và KHÔNG tự tạo hóa đơn
+          badge.style.display = 'none';
+          scanStatus.innerHTML = `<span style="color:var(--amber);font-weight:700;">⚠️ AI đọc được ${readingVal} ${unit} nhưng CHƯA CHẮC CHẮN. Hãy nhìn ảnh, đối chiếu từng chữ số và sửa nếu sai.</span>`
+            + `<div style="font-size:11px;margin-top:3px;">${data.ghi_chu || ''}</div>`
+            + `<div style="font-size:11px;">Chỉ số cũ ${curCu} → mới ${readingVal} = tiêu thụ ${usedVal} ${unit}</div>`;
         } else {
-          scanStatus.innerHTML = `<span style="color:var(--amber);">⚠️ Đã lưu ảnh. Vui lòng nhìn ảnh và nhập số tương ứng.</span>`;
+          badge.style.display = 'inline-block';
+          scanStatus.innerHTML = `<span style="color:var(--green);font-weight:700;">✅ AI đọc số mới: ${readingVal} ${unit} − Số cũ: ${curCu} ${unit} = Tiêu thụ: ${usedVal} ${unit} (độ tin cậy ${confPct}%, AI đọc chắc chắn)</span>`;
         }
+      } else {
+        // Không đọc được: tuyệt đối không tự điền số. Chủ trọ nhìn ảnh và nhập tay.
+        badge.style.display = 'none';
+        scanStatus.innerHTML = `<span style="color:var(--amber);font-weight:700;">⚠️ ${data.ghi_chu || 'AI chưa đọc được số trên ảnh.'}</span>`;
+        valInput.focus();
       }
 
       // Nếu server đã tự động tạo hoặc cập nhật hóa đơn thành công

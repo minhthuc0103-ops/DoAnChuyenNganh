@@ -17,7 +17,6 @@ class HoaDonController {
         $nam   = (int)($_GET['nam']   ?? date('Y'));
         $list  = $this->model->getByThangNam($thang, $nam);
         $trangThaiGui = $list ? (new HoaDonGuiModel())->moiNhat(array_column($list, 'id')) : [];
-        $nguoiNhan    = $list ? HoaDonThongBao::nguoiNhanTheoPhong(array_column($list, 'phong_id')) : [];
         $title = 'Quản lý hóa đơn';
         require 'frontend/views/HoaDon/index.php';
     }
@@ -93,7 +92,7 @@ class HoaDonController {
                     } catch (\Throwable $e) {
                         error_log('Tao thong bao hoa don loi: ' . $e->getMessage());
                     }
-                    // Tự gửi hóa đơn qua Gmail / Zalo. Gửi lỗi chỉ ghi nhật ký, không làm hỏng việc tạo hóa đơn.
+                    // Tự gửi hóa đơn qua Gmail (kèm PDF). Gửi lỗi chỉ ghi nhật ký, không làm hỏng việc tạo hóa đơn.
                     try {
                         HoaDonThongBao::guiHoaDon($hoaDonId, true);
                     } catch (\Throwable $e) {
