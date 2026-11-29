@@ -292,6 +292,7 @@ async function handleImageUpload(input, type) {
         desc.innerHTML = data.invoice.message;
         link.href = `index.php?controller=hoadon&action=chiTiet&id=${data.invoice.hoa_don_id}`;
       }
+      input.value = '';
     } else {
       statusElem.innerHTML = `<span style="color:var(--red);">❌ ${data.message || 'Lỗi xử lý ảnh'}</span>`;
     }
