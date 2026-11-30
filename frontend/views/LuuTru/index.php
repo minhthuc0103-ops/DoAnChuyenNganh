@@ -144,6 +144,9 @@ require_once 'frontend/views/Layouts/header.php';
               </div>
               <div>
                 <a href="index.php?controller=luutru&action=detail&id=<?= $r['id'] ?>" style="color:var(--text);font-size:14px;font-weight:700;text-decoration:none;" title="Xem chi tiết thông tin cá nhân"><?= htmlspecialchars($r['ho_ten']) ?></a>
+                <?php if(($r['loai_luu_tru'] ?? '') === 'khach_qua_dem'): ?>
+                  <span class="badge" style="background:rgba(247,169,79,.15);color:var(--amber);font-size:10px;margin-left:4px;">🌙 Bạn qua chơi</span>
+                <?php endif; ?>
                 <div style="font-size:12px;color:var(--text3);">
                   <?= $r['gioi_tinh']==='nu'?'Nữ':'Nam' ?> · <?= $r['ngay_sinh'] ? date('d/m/Y', strtotime($r['ngay_sinh'])) : 'Chưa có NS' ?>
                 </div>
@@ -155,6 +158,20 @@ require_once 'frontend/views/Layouts/header.php';
             <div style="font-size:13px;font-weight:600;color:var(--accent);">
               🪪 <?= htmlspecialchars($r['cccd']) ?>
             </div>
+            <?php
+              $anhTruoc = !empty($r['anh_cccd_truoc']) ? $r['anh_cccd_truoc'] : ($r['cccd_truoc'] ?? '');
+              $anhSau   = !empty($r['anh_cccd_sau'])   ? $r['anh_cccd_sau']   : ($r['cccd_sau'] ?? '');
+            ?>
+            <?php if($anhTruoc || $anhSau): ?>
+            <div style="display:flex;gap:8px;margin-top:2px;">
+              <?php if($anhTruoc): ?>
+                <a href="<?= htmlspecialchars($anhTruoc) ?>" target="_blank" style="font-size:11px;color:var(--green);text-decoration:none;font-weight:600;">📷 CCCD trước</a>
+              <?php endif; ?>
+              <?php if($anhSau): ?>
+                <a href="<?= htmlspecialchars($anhSau) ?>" target="_blank" style="font-size:11px;color:var(--accent2);text-decoration:none;font-weight:600;">📷 CCCD sau</a>
+              <?php endif; ?>
+            </div>
+            <?php endif; ?>
             <div style="font-size:12px;color:var(--text3);">
               📞 <?= htmlspecialchars($r['sdt'] ?: 'Chưa có SĐT') ?>
             </div>
@@ -205,6 +222,18 @@ require_once 'frontend/views/Layouts/header.php';
 
           <td style="text-align:right;">
             <div style="display:inline-flex;gap:6px;align-items:center;">
+              <?php if($r['trang_thai'] === 'cho_khai_bao'): ?>
+              <!-- Nút Admin xác nhận nhanh 1-click -->
+              <form method="POST" action="index.php?controller=luutru&action=updateStatus" style="display:inline;margin:0;">
+                <?= Csrf::field() ?>
+                <input type="hidden" name="id" value="<?= $r['id'] ?>">
+                <input type="hidden" name="trang_thai" value="da_tiep_nhan">
+                <button type="submit" class="btn btn-primary" style="padding:5px 10px;font-size:12px;background:var(--green);border-color:var(--green);" title="Xác nhận đã tiếp nhận tờ khai lưu trú của người thuê">
+                  ✓ Xác nhận
+                </button>
+              </form>
+              <?php endif; ?>
+
               <!-- Nút In Mẫu CT01 -->
               <a href="index.php?controller=luutru&action=mauCT01&id=<?= $r['id'] ?>" target="_blank" class="btn btn-outline" style="padding:5px 10px;font-size:12px;background:rgba(79,142,247,.08);color:var(--accent);" title="In Tờ khai thay đổi thông tin cư trú Mẫu CT01 (Bộ Công An)">
                 📄 Mẫu CT01

@@ -122,12 +122,10 @@ require_once 'frontend/views/Layouts/header.php';
           <?php endif; ?>
           <a href="index.php?controller=nguoithue&action=edit&id=<?= $nt['id'] ?>"
              class="btn btn-outline btn-xs">✏ Sửa</a>
-          <?php if(!$dangThue): ?>
-          <form method="POST" action="index.php?controller=nguoithue&action=delete" style="display:inline" onsubmit="return confirm('Xóa người thuê <?= htmlspecialchars($nt['ho_ten'], ENT_QUOTES) ?>?')">
+          <form method="POST" action="index.php?controller=nguoithue&action=delete" style="display:inline" onsubmit="return confirm('Xóa tài khoản & hồ sơ người thuê <?= htmlspecialchars($nt['ho_ten'], ENT_QUOTES) ?> cùng toàn bộ dữ liệu liên quan?')">
             <?= Csrf::field() ?><input type="hidden" name="id" value="<?= $nt['id'] ?>">
-            <button type="submit" class="btn btn-danger btn-xs" style="cursor:pointer">🗑</button>
+            <button type="submit" class="btn btn-danger btn-xs" style="cursor:pointer" title="Xóa người thuê & tài khoản">🗑 Xóa</button>
           </form>
-          <?php endif; ?>
         </div>
       </td>
     </tr>

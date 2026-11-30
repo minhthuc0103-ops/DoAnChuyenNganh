@@ -4,6 +4,25 @@ class LuuTruModel {
 
     public function __construct() {
         $this->db = Database::getInstance();
+        $this->ensureColumns();
+    }
+
+    /**
+     * Tự động bổ sung cột loại lưu trú (loai_luu_tru) và ảnh CCCD mặt trước/sau cho khách qua chơi / người lưu trú
+     */
+    private function ensureColumns(): void {
+        try {
+            $cols = $this->db->query("SHOW COLUMNS FROM khai_bao_luu_tru")->fetchAll(PDO::FETCH_COLUMN);
+            if (!in_array('loai_luu_tru', $cols, true)) {
+                $this->db->exec("ALTER TABLE khai_bao_luu_tru ADD COLUMN loai_luu_tru VARCHAR(30) DEFAULT 'thuong_xuyen' AFTER phong_id");
+            }
+            if (!in_array('anh_cccd_truoc', $cols, true)) {
+                $this->db->exec("ALTER TABLE khai_bao_luu_tru ADD COLUMN anh_cccd_truoc VARCHAR(255) NULL AFTER noi_cap_cccd");
+            }
+            if (!in_array('anh_cccd_sau', $cols, true)) {
+                $this->db->exec("ALTER TABLE khai_bao_luu_tru ADD COLUMN anh_cccd_sau VARCHAR(255) NULL AFTER anh_cccd_truoc");
+            }
+        } catch (\Throwable $e) {}
     }
 
     public function getAll(array $filter = []): array {
@@ -64,11 +83,12 @@ class LuuTruModel {
 
     public function create(array $data): bool {
         $sql = "INSERT INTO khai_bao_luu_tru 
-                (phong_id, nguoi_thue_id, ho_ten, ngay_sinh, gioi_tinh, cccd, ngay_cap_cccd, noi_cap_cccd, sdt, thuong_tru, nghe_nghiep, ngay_den, ngay_di, ly_do, ma_dvc, trang_thai, ghi_chu)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                (phong_id, loai_luu_tru, nguoi_thue_id, ho_ten, ngay_sinh, gioi_tinh, cccd, ngay_cap_cccd, noi_cap_cccd, anh_cccd_truoc, anh_cccd_sau, sdt, thuong_tru, nghe_nghiep, ngay_den, ngay_di, ly_do, ma_dvc, trang_thai, ghi_chu)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         $stmt = $this->db->prepare($sql);
         return $stmt->execute([
             $data['phong_id'],
+            $data['loai_luu_tru'] ?? 'thuong_xuyen',
             $data['nguoi_thue_id'],
             $data['ho_ten'],
             $data['ngay_sinh'] ?: null,
@@ -76,6 +96,8 @@ class LuuTruModel {
             $data['cccd'],
             $data['ngay_cap_cccd'] ?: null,
             $data['noi_cap_cccd'] ?? '',
+            $data['anh_cccd_truoc'] ?? null,
+            $data['anh_cccd_sau'] ?? null,
             $data['sdt'] ?? '',
             $data['thuong_tru'] ?? '',
             $data['nghe_nghiep'] ?? '',
@@ -90,19 +112,25 @@ class LuuTruModel {
 
     public function update(int $id, array $data): bool {
         $sql = "UPDATE khai_bao_luu_tru SET 
-                phong_id = ?, ho_ten = ?, ngay_sinh = ?, gioi_tinh = ?, cccd = ?, 
-                ngay_cap_cccd = ?, noi_cap_cccd = ?, sdt = ?, thuong_tru = ?, nghe_nghiep = ?, 
+                phong_id = ?, loai_luu_tru = ?, ho_ten = ?, ngay_sinh = ?, gioi_tinh = ?, cccd = ?, 
+                ngay_cap_cccd = ?, noi_cap_cccd = ?,
+                anh_cccd_truoc = COALESCE(?, anh_cccd_truoc),
+                anh_cccd_sau = COALESCE(?, anh_cccd_sau),
+                sdt = ?, thuong_tru = ?, nghe_nghiep = ?, 
                 ngay_den = ?, ngay_di = ?, ly_do = ?, ma_dvc = ?, trang_thai = ?, ghi_chu = ?
                 WHERE id = ?";
         $stmt = $this->db->prepare($sql);
         return $stmt->execute([
             $data['phong_id'],
+            $data['loai_luu_tru'] ?? 'thuong_xuyen',
             $data['ho_ten'],
             $data['ngay_sinh'] ?: null,
             $data['gioi_tinh'] ?? 'nam',
             $data['cccd'],
             $data['ngay_cap_cccd'] ?: null,
             $data['noi_cap_cccd'] ?? '',
+            !empty($data['anh_cccd_truoc']) ? $data['anh_cccd_truoc'] : null,
+            !empty($data['anh_cccd_sau']) ? $data['anh_cccd_sau'] : null,
             $data['sdt'] ?? '',
             $data['thuong_tru'] ?? '',
             $data['nghe_nghiep'] ?? '',
