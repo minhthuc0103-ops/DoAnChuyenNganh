@@ -82,7 +82,7 @@ $nam   = (int)($_GET['nam']  ??date('Y'));
           <?php elseif(!empty($hd['pending_count'])): ?><span class="pill p-amber">Chờ xác nhận</span>
           <?php else: ?><span class="pill p-red">Chưa TT</span>
           <?php endif; ?>
-          <?php foreach (['email' => '✉️', 'zalo' => '💬'] as $kenh => $bieuTuong): $g = $trangThaiGui[$hd['id']][$kenh] ?? null; if (!$g) continue; ?>
+          <?php foreach (['email' => '✉️'] as $kenh => $bieuTuong): $g = $trangThaiGui[$hd['id']][$kenh] ?? null; if (!$g) continue; ?>
           <div class="hd-gui hd-gui-<?= htmlspecialchars($g['trang_thai']) ?>" title="<?= htmlspecialchars($g['chi_tiet']) ?>">
             <?= $bieuTuong ?> <?= ['thanh_cong' => 'Đã gửi', 'that_bai' => 'Gửi lỗi', 'bo_qua' => 'Bỏ qua'][$g['trang_thai']] ?>
             <?= date('d/m H:i', strtotime($g['created_at'])) ?><?= $g['loai'] === 'bien_nhan' ? ' (biên nhận)' : '' ?>
@@ -101,13 +101,8 @@ $nam   = (int)($_GET['nam']  ??date('Y'));
               <?= Csrf::field() ?>
               <input type="hidden" name="id" value="<?= (int)$hd['id'] ?>">
               <input type="hidden" name="thang" value="<?= $thang ?>"><input type="hidden" name="nam" value="<?= $nam ?>">
-              <button type="submit" class="btn btn-outline btn-xs" style="cursor:pointer;" title="Gửi qua Gmail / Zalo ZNS">📤 <?= $hd['trang_thai'] === 'da_tt' ? 'Biên nhận' : 'Gửi' ?></button>
+              <button type="submit" class="btn btn-outline btn-xs" style="cursor:pointer;" title="Gửi hóa đơn qua Gmail (kèm file PDF)">📤 <?= $hd['trang_thai'] === 'da_tt' ? 'Biên nhận' : 'Gửi' ?></button>
             </form>
-            <?php $ng = $nguoiNhan[$hd['phong_id']] ?? null; if ($ng && !empty($ng['sdt'])): ?>
-            <button type="button" class="btn btn-outline btn-xs hd-zalo" title="Sao chép nội dung và mở Zalo"
-                    data-sdt="<?= htmlspecialchars(preg_replace('/\D/', '', $ng['sdt'])) ?>"
-                    data-msg="<?= htmlspecialchars(HoaDonThongBao::vanBanZalo($hd, $ng), ENT_QUOTES) ?>">💬 Zalo</button>
-            <?php endif; ?>
             <form method="POST" action="index.php?controller=hoadon&action=delete" style="display:inline;" onsubmit="return confirm('Xóa hóa đơn này?')">
             <?= Csrf::field() ?>
             <input type="hidden" name="id" value="<?= $hd['id'] ?>">
@@ -128,5 +123,4 @@ $nam   = (int)($_GET['nam']  ??date('Y'));
   <?php endif; ?>
 </div>
 
-<script src="frontend/assets/js/hoadon-gui.js"></script>
 <?php require_once 'frontend/views/Layouts/footer.php'; ?>

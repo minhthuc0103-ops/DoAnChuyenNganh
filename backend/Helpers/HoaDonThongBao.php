@@ -3,7 +3,7 @@ require_once __DIR__ . '/../config/notify.php';
 require_once __DIR__ . '/../config/payment.php';
 
 /**
- * Gửi hóa đơn / biên nhận cho người thuê qua Gmail và Zalo ZNS.
+ * Gửi hóa đơn / biên nhận cho người thuê qua Gmail (kèm file PDF "Phiếu báo tiền phòng").
  *
  *  - guiHoaDon():  gửi hóa đơn tiền phòng (tự động khi tạo hóa đơn, hoặc chủ trọ bấm "Gửi")
  *  - guiBienNhan(): gửi biên nhận khi chủ trọ xác nhận đã thu tiền
@@ -40,36 +40,31 @@ class HoaDonThongBao
             return ['bat' => false, 'kenh' => []];
         }
 
-        $emailBat = Mailer::sanSang();
-        $zaloBat  = ZaloZns::sanSang($loai);
-        if (!$emailBat && !$zaloBat) {
-            return ['bat' => false, 'kenh' => []];   // chưa bật kênh nào: im lặng, không ghi nhật ký
+        if (!Mailer::sanSang()) {
+            return ['bat' => false, 'kenh' => []];   // chưa bật gửi email: im lặng, không ghi nhật ký
         }
 
         $nhatKy = new HoaDonGuiModel();
         $d      = self::duLieu($hd);
         $kq     = [];
 
-        if ($emailBat) {
-            if (empty($hd['email'])) {
-                $kq['email'] = self::ghi($nhatKy, $id, $loai, 'email', 'bo_qua', '', 'Người thuê chưa có email.', $tuDong);
-            } else {
-                [$ok, $loi] = Mailer::gui($hd['email'], (string)($hd['ho_ten'] ?? ''), self::tieuDe($hd, $loai), self::html($hd, $d, $loai), self::text($hd, $d, $loai));
-                $kq['email'] = $ok
-                    ? self::ghi($nhatKy, $id, $loai, 'email', 'thanh_cong', $hd['email'], 'Đã gửi.', $tuDong)
-                    : self::ghi($nhatKy, $id, $loai, 'email', 'that_bai', $hd['email'], (string)$loi, $tuDong);
+        if (empty($hd['email'])) {
+            $kq['email'] = self::ghi($nhatKy, $id, $loai, 'email', 'bo_qua', '', 'Người thuê chưa có email.', $tuDong);
+        } else {
+            // Đính kèm "Phiếu báo tiền phòng" PDF; tạo PDF lỗi thì vẫn gửi email bình thường, chỉ không có file
+            $dinhKem = [];
+            try {
+                $pdf = PhieuBaoTienPhong::pdf($id);
+                if ($pdf) {
+                    $dinhKem[] = ['noi_dung' => $pdf[0], 'ten' => $pdf[1], 'loai' => 'application/pdf'];
+                }
+            } catch (\Throwable $e) {
+                error_log('Khong dinh kem duoc PDF hoa don ' . $id . ': ' . $e->getMessage());
             }
-        }
-
-        if ($zaloBat) {
-            if (empty($hd['sdt'])) {
-                $kq['zalo'] = self::ghi($nhatKy, $id, $loai, 'zalo', 'bo_qua', '', 'Người thuê chưa có số điện thoại.', $tuDong);
-            } else {
-                [$ok, $loi, $msgId] = ZaloZns::gui($loai, (string)$hd['sdt'], $d, 'hd' . $id . '_' . $loai . '_' . time());
-                $kq['zalo'] = $ok
-                    ? self::ghi($nhatKy, $id, $loai, 'zalo', 'thanh_cong', $hd['sdt'], 'Đã gửi' . ($msgId ? " (msg_id $msgId)" : '') . '.', $tuDong)
-                    : self::ghi($nhatKy, $id, $loai, 'zalo', 'that_bai', $hd['sdt'], (string)$loi, $tuDong);
-            }
+            [$ok, $loi] = Mailer::gui($hd['email'], (string)($hd['ho_ten'] ?? ''), self::tieuDe($hd, $loai), self::html($hd, $d, $loai), self::text($hd, $d, $loai), $dinhKem);
+            $kq['email'] = $ok
+                ? self::ghi($nhatKy, $id, $loai, 'email', 'thanh_cong', $hd['email'], 'Đã gửi.', $tuDong)
+                : self::ghi($nhatKy, $id, $loai, 'email', 'that_bai', $hd['email'], (string)$loi, $tuDong);
         }
         return ['bat' => true, 'kenh' => $kq];
     }
@@ -91,9 +86,9 @@ class HoaDonThongBao
             return [false, $ket['loi']];
         }
         if (empty($ket['bat'])) {
-            return [false, 'Chưa bật gửi hóa đơn. Cấu hình Gmail / Zalo trong backend/config/notify.local.php.'];
+            return [false, 'Chưa bật gửi hóa đơn. Cấu hình Gmail trong backend/config/notify.local.php.'];
         }
-        $ten = ['email' => 'Email', 'zalo' => 'Zalo'];
+        $ten = ['email' => 'Email'];
         $nhan = ['thanh_cong' => 'đã gửi', 'that_bai' => 'LỖI', 'bo_qua' => 'bỏ qua'];
         $dong = [];
         $coThanhCong = false;
@@ -121,29 +116,6 @@ class HoaDonThongBao
         );
         $s->execute([$id]);
         return $s->fetch();
-    }
-
-    /** Người thuê đang ở (hợp đồng hiệu lực) của từng phòng: để hiện nút Zalo trong danh sách. */
-    public static function nguoiNhanTheoPhong(array $phongIds): array
-    {
-        $phongIds = array_values(array_unique(array_map('intval', $phongIds)));
-        if (!$phongIds) {
-            return [];
-        }
-        $in = implode(',', array_fill(0, count($phongIds), '?'));
-        $s = Database::getInstance()->prepare(
-            "SELECT hd.phong_id, nt.ho_ten, nt.sdt, COALESCE(NULLIF(a.email, ''), NULLIF(nt.email, '')) AS email
-             FROM hop_dong hd
-             JOIN nguoi_thue nt ON nt.id = hd.nguoi_thue_id
-             LEFT JOIN account a ON a.id = nt.account_id
-             WHERE hd.trang_thai = 'hieu_luc' AND hd.phong_id IN ($in)"
-        );
-        $s->execute($phongIds);
-        $ra = [];
-        foreach ($s->fetchAll() as $r) {
-            $ra[(int)$r['phong_id']] = $r;
-        }
-        return $ra;
     }
 
     private static function tien($x): string
@@ -271,16 +243,5 @@ class HoaDonThongBao
     private static function so($x): string
     {
         return rtrim(rtrim(number_format((float)$x, 1, ',', ''), '0'), ',');
-    }
-
-    /** Nội dung tin nhắn Zalo để chủ trọ dán thủ công (nút "Zalo" trong danh sách hóa đơn). */
-    public static function vanBanZalo(array $hd, array $nguoi): string
-    {
-        $ten = trim((string)($nguoi['ho_ten'] ?? ''));
-        return 'Chào ' . ($ten !== '' ? $ten : 'bạn') . ', hóa đơn phòng ' . $hd['so_phong'] . ' tháng ' . $hd['thang'] . '/' . $hd['nam']
-            . ': tổng ' . self::tien($hd['tong_tien'])
-            . ' (phòng ' . self::tien($hd['tien_phong']) . ', điện ' . self::tien($hd['tien_dien']) . ', nước ' . self::tien($hd['tien_nuoc']) . ').'
-            . ' Hạn thanh toán: ' . self::han($hd) . '.'
-            . ' Chuyển khoản ' . BANK_DISPLAY . ' ' . BANK_ACCOUNT . ' - ' . BANK_NAME . ', nội dung: ' . self::noiDungCK($hd) . '. Cảm ơn bạn!';
     }
 }

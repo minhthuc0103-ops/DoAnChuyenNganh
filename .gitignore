@@ -26,3 +26,9 @@ public/uploads/chung_tu/
 backend/config/payment.local.php
 backend/config/payment.local.example.php
 # (Ảnh QR MoMo public/uploads/payment/momo_qr_rieng.png được giữ trên Git làm ảnh mặc định cho cả nhóm)
+
+# Khóa API của AI (Gemini...) — KHÔNG đưa lên Git
+backend/config/ai.local.php
+
+# Ảnh công tơ điện/nước do chủ trọ/người thuê tải lên — KHÔNG đưa lên Git
+public/uploads/chi_so/

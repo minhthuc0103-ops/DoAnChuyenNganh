@@ -12,7 +12,6 @@ $anh_nuoc_init = $_POST['anh_cong_to_nuoc'] ?? $_GET['anh_nuoc'] ?? '';
 $bcs_id_init   = (int)($_POST['bao_chi_so_id'] ?? $_GET['bcs_id'] ?? 0);
 ?>
 
-<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 
 <div class="page-header">
   <div class="page-title">
@@ -150,7 +149,7 @@ $bcs_id_init   = (int)($_POST['bao_chi_so_id'] ?? $_GET['bcs_id'] ?? 0);
 
           <div class="form-grid">
             <div class="form-group" style="margin-bottom:0">
-              <label class="form-label">Chỉ số cũ đã ghi nhớ (kWh) <span id="nguon_dien_cu" style="font-size:10px;color:var(--text3);font-weight:400;"></span></label>
+              <label class="form-label">Chỉ số cũ (kWh)</label>
               <input class="form-control" type="number" name="chi_so_dien_cu" id="dien_cu"
                      min="0" step="0.1" placeholder="0"
                      value="<?= $_POST['chi_so_dien_cu']??'0' ?>" oninput="calcTotal()"/>
@@ -188,7 +187,7 @@ $bcs_id_init   = (int)($_POST['bao_chi_so_id'] ?? $_GET['bcs_id'] ?? 0);
 
           <div class="form-grid">
             <div class="form-group" style="margin-bottom:0">
-              <label class="form-label">Chỉ số cũ đã ghi nhớ (m³) <span id="nguon_nuoc_cu" style="font-size:10px;color:var(--text3);font-weight:400;"></span></label>
+              <label class="form-label">Chỉ số cũ (m³)</label>
               <input class="form-control" type="number" name="chi_so_nuoc_cu" id="nuoc_cu"
                      min="0" step="0.1" placeholder="0"
                      value="<?= $_POST['chi_so_nuoc_cu']??'0' ?>" oninput="calcTotal()"/>
@@ -278,17 +277,12 @@ function autoFill() {
   const thang = document.getElementById('sel_thang').value;
   const nam = document.getElementById('sel_nam').value;
 
-  // Luôn lấy lại chỉ số cũ đã ghi nhớ của phòng đang chọn (loại trừ tháng đang lập)
+  // Luôn lấy lại chỉ số cũ của phòng đang chọn (loại trừ tháng đang lập)
   fetch(`index.php?controller=hoadon&action=getChiSoCu&phong_id=${opt.value}&thang=${thang}&nam=${nam}`)
     .then(r => r.json())
     .then(d => {
       document.getElementById('dien_cu').value = (d.dien !== undefined ? d.dien : (d.chi_so_dien_moi || 0));
       document.getElementById('nuoc_cu').value = (d.nuoc !== undefined ? d.nuoc : (d.chi_so_nuoc_moi || 0));
-      const nguonTxt = d.nguon ? `(${d.nguon})` : '';
-      const ndEl = document.getElementById('nguon_dien_cu');
-      const nnEl = document.getElementById('nguon_nuoc_cu');
-      if (ndEl) ndEl.textContent = nguonTxt;
-      if (nnEl) nnEl.textContent = nguonTxt;
       soXe = d.so_xe || 0;
       calcTotal();
     });
@@ -331,33 +325,6 @@ function applyTenantReport() {
   alert('Đã áp dụng chỉ số điện nước từ người thuê thành công!');
 }
 
-// Hàm hỗ trợ cắt vùng cửa sổ mặt số công tơ để Tesseract đọc chính xác dãy số mà không bị nhiễu bởi chữ 220V, 450 vòng/kWh, No. 08124933
-function cropMeterDialToBlob(file) {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const canvas = document.createElement('canvas');
-        // Vùng cửa sổ mặt số công tơ thường nằm ở trung tâm phía trên (x: 28%..72%, y: 18%..42%)
-        const sx = Math.round(img.width * 0.28);
-        const sy = Math.round(img.height * 0.18);
-        const sw = Math.round(img.width * 0.44);
-        const sh = Math.round(img.height * 0.22);
-        canvas.width = sw;
-        canvas.height = sh;
-        const ctx = canvas.getContext('2d');
-        ctx.filter = 'contrast(1.4) grayscale(1)';
-        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-        canvas.toBlob((blob) => resolve(blob), 'image/jpeg', 0.95);
-      } catch (e) {
-        resolve(null);
-      }
-    };
-    img.onerror = () => resolve(null);
-    img.src = URL.createObjectURL(file);
-  });
-}
-
 async function handleOwnerScan(input, type) {
   if (!input.files || !input.files[0]) return;
   const file = input.files[0];
@@ -375,42 +342,18 @@ async function handleOwnerScan(input, type) {
   const scanImg = document.getElementById(`scan_img_${type}`);
   const scanStatus = document.getElementById(`scan_status_${type}`);
   const valInput = document.getElementById(`${type}_moi`);
-  const cuInput = document.getElementById(`${type}_cu`);
   const pathHidden = document.getElementById(`anh_cong_to_${type}`);
   const badge = document.getElementById(`${type}_ai_badge`);
 
-  // Nếu trước đó đã quét 1 lần (ô Chỉ số mới đã có số > 0), tự động chuyển số đó sang ô Chỉ số cũ đã ghi nhớ!
-  const prevMoiVal = parseFloat(valInput.value) || 0;
-  if (prevMoiVal > 0) {
-    cuInput.value = prevMoiVal;
-  }
-
   scanBox.style.display = 'block';
   scanImg.src = URL.createObjectURL(file);
-  scanStatus.innerHTML = `<span style="color:var(--accent);">🤖 AI đang phân tích mặt số công tơ và tính toán (Số mới − Số cũ)...</span>`;
+  scanStatus.innerHTML = `<span style="color:var(--accent);">🤖 AI đang phân tích mặt số công tơ và tính toán hóa đơn...</span>`;
 
-  // 1. Client OCR qua Tesseract (ưu tiên quét vùng cửa sổ mặt số đã cắt + toàn ảnh)
-  let ocrClientText = '';
-  let ocrDialText = '';
-  try {
-    if (window.Tesseract) {
-      const croppedBlob = await cropMeterDialToBlob(file);
-      if (croppedBlob) {
-        const resCrop = await Tesseract.recognize(croppedBlob, 'eng');
-        ocrDialText = (resCrop && resCrop.data && resCrop.data.text) ? resCrop.data.text : '';
-      }
-      const resFull = await Tesseract.recognize(file, 'eng');
-      ocrClientText = (resFull && resFull.data && resFull.data.text) ? resFull.data.text : '';
-    }
-  } catch(e) {}
-
-  // 2. Server upload, Vision AI & Auto Create Invoice
+  // Gửi ảnh lên server: lưu ảnh, AI đọc số (2 lần đối chiếu) và (nếu bật + đã chắc chắn) tự tạo hóa đơn
   const formData = new FormData();
   formData.append('meter_image', file);
   formData.append(type === 'dien' ? 'anh_dien' : 'anh_nuoc', file);
   formData.append('type', type);
-  formData.append('ocr_text', ocrClientText);
-  formData.append('ocr_dial_text', ocrDialText);
   formData.append('phong_id', phongSel.value || '0');
   formData.append('thang', document.getElementById('sel_thang').value);
   formData.append('nam', document.getElementById('sel_nam').value);
@@ -430,40 +373,42 @@ async function handleOwnerScan(input, type) {
   .then(data => {
     if (data.ok) {
       pathHidden.value = data.file_path;
-      const readingVal = (data.chi_so_moi !== undefined && data.chi_so_moi !== null) ? parseFloat(data.chi_so_moi) : parseFloat(data.reading);
-
-      // Cập nhật từ kết quả hóa đơn server (nếu đã tự động sắp xếp Số mới - Số cũ)
-      if (data.invoice && data.invoice.ok && data.invoice.data) {
-        const inv = data.invoice.data;
-        document.getElementById('dien_cu').value = inv.chi_so_dien_cu;
-        document.getElementById('dien_moi').value = inv.chi_so_dien_moi;
-        document.getElementById('nuoc_cu').value = inv.chi_so_nuoc_cu;
-        document.getElementById('nuoc_moi').value = inv.chi_so_nuoc_moi;
-      } else if (!isNaN(readingVal) && readingVal > 0) {
-        const curCuBefore = parseFloat(cuInput.value) || 0;
-        if (curCuBefore > 0 && readingVal < curCuBefore) {
-          // Nếu quét ảnh có số nhỏ hơn số vừa quét trước đó -> đặt số nhỏ làm Số cũ, số lớn làm Số mới
-          cuInput.value = readingVal;
-          valInput.value = curCuBefore;
-        } else {
-          valInput.value = readingVal;
+      const readingVal = (data.chi_so_moi !== undefined && data.chi_so_moi !== null) ? data.chi_so_moi : data.reading;
+      if (data.doc_duoc !== false && readingVal !== null && readingVal > 0) {
+        valInput.value = readingVal;
+        if (data.chi_so_cu !== undefined && data.chi_so_cu > 0) {
+          document.getElementById(`${type}_cu`).value = data.chi_so_cu;
         }
+        const curCu = parseFloat(document.getElementById(`${type}_cu`).value) || 0;
+        const usedVal = Math.max(0, readingVal - curCu).toFixed(1);
+        const unit = type === 'dien' ? 'kWh' : 'm³';
+        const confPct = data.do_tin_cay ? Math.round(data.do_tin_cay * 100) : 0;
+        if (data.can_kiem_tra) {
+          // AI chưa chắc chắn: vẫn điền số để tiện sửa, nhưng cảnh báo rõ và KHÔNG tự tạo hóa đơn
+          badge.style.display = 'none';
+          scanStatus.innerHTML = `<span style="color:var(--amber);font-weight:700;">⚠️ AI đọc được ${readingVal} ${unit} nhưng CHƯA CHẮC CHẮN. Hãy nhìn ảnh, đối chiếu từng chữ số và sửa nếu sai.</span>`
+            + `<div style="font-size:11px;margin-top:3px;">${data.ghi_chu || ''}</div>`
+            + `<div style="font-size:11px;">Chỉ số cũ ${curCu} → mới ${readingVal} = tiêu thụ ${usedVal} ${unit}</div>`;
+        } else {
+          badge.style.display = 'inline-block';
+          scanStatus.innerHTML = `<span style="color:var(--green);font-weight:700;">✅ AI đọc số mới: ${readingVal} ${unit} − Số cũ: ${curCu} ${unit} = Tiêu thụ: ${usedVal} ${unit} (độ tin cậy ${confPct}%, AI đọc chắc chắn)</span>`;
+        }
+      } else {
+        // Không đọc được: tuyệt đối không tự điền số. Chủ trọ nhìn ảnh và nhập tay.
+        badge.style.display = 'none';
+        scanStatus.innerHTML = `<span style="color:var(--amber);font-weight:700;">⚠️ ${data.ghi_chu || 'AI chưa đọc được số trên ảnh.'}</span>`;
+        valInput.focus();
       }
 
-      const finalCu  = parseFloat(cuInput.value) || 0;
-      const finalMoi = parseFloat(valInput.value) || 0;
-      const usedVal  = Math.max(0, finalMoi - finalCu).toFixed(1);
-      const unit     = type === 'dien' ? 'kWh' : 'm³';
-      const donGia   = type === 'dien' ? GIA_DIEN : GIA_NUOC;
-      const thanhTien = Math.round(parseFloat(usedVal) * donGia).toLocaleString('vi-VN');
-
-      if (finalMoi > 0) {
-        badge.style.display = 'inline-block';
-        scanStatus.innerHTML = `<span style="color:var(--green);font-weight:700;">✅ AI đã đọc công tơ: <strong>${finalMoi} ${unit}</strong> − Số cũ đã nhớ: <strong>${finalCu} ${unit}</strong> = Tiêu thụ: <strong>${usedVal} ${unit}</strong> (Thành tiền: <strong>${thanhTien}đ</strong>)</span>`;
-      }
-
-      // Hiển thị banner hóa đơn tự động tạo/cập nhật
+      // Nếu server đã tự động tạo hoặc cập nhật hóa đơn thành công
       if (data.invoice && data.invoice.ok) {
+        const inv = data.invoice.data;
+        if (inv) {
+          document.getElementById('dien_cu').value = inv.chi_so_dien_cu;
+          document.getElementById('dien_moi').value = inv.chi_so_dien_moi;
+          document.getElementById('nuoc_cu').value = inv.chi_so_nuoc_cu;
+          document.getElementById('nuoc_moi').value = inv.chi_so_nuoc_moi;
+        }
         const banner = document.getElementById('auto_invoice_banner');
         const titleEl = document.getElementById('auto_invoice_title');
         const descEl = document.getElementById('auto_invoice_desc');
@@ -473,23 +418,19 @@ async function handleOwnerScan(input, type) {
         titleEl.innerHTML = data.invoice.action === 'created'
           ? '🎉 AI đã tự động TẠO HÓA ĐƠN điện nước thành công!'
           : '🔄 AI đã tự động CẬP NHẬT HÓA ĐƠN điện nước thành công!';
-        descEl.innerHTML = data.invoice.message;
+        descEl.innerHTML = data.invoice.message + ' (Bạn có thể quét tiếp đồng hồ còn lại để cập nhật tự động, hoặc bấm Xem hóa đơn)';
         linkEl.href = `index.php?controller=hoadon&action=chiTiet&id=${data.invoice.hoa_don_id}`;
       } else if (data.invoice && !data.invoice.ok) {
         scanStatus.innerHTML += `<div style="color:var(--amber);margin-top:4px;">ℹ️ ${data.invoice.message}</div>`;
       }
 
       calcTotal();
-      // Reset input file để có thể chọn tiếp ảnh thứ 2 ngay lập tức
-      input.value = '';
     } else {
       scanStatus.innerHTML = `<span style="color:var(--red);">❌ ${data.message || 'Lỗi quét'}</span>`;
-      input.value = '';
     }
   })
   .catch(() => {
     scanStatus.innerHTML = `<span style="color:var(--amber);">⚠️ Đã lưu ảnh. Vui lòng nhập số tương ứng.</span>`;
-    input.value = '';
   });
 }
 

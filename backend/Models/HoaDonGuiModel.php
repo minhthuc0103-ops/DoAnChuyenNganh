@@ -1,6 +1,7 @@
 <?php
 /**
- * Nhật ký gửi hóa đơn / biên nhận (email, Zalo): để chủ trọ biết đã gửi chưa, lỗi gì.
+ * Nhật ký gửi hóa đơn / biên nhận qua email: để chủ trọ biết đã gửi chưa, lỗi gì.
+ * (Cột kenh vẫn cho phép giá trị 'zalo' để đọc được các dòng nhật ký cũ nếu có; chức năng gửi Zalo đã bỏ.)
  */
 class HoaDonGuiModel
 {
