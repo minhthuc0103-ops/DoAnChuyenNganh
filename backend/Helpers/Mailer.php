@@ -9,6 +9,12 @@ class Mailer
 {
     private const LIB = __DIR__ . '/../Libs/PHPMailer/';
 
+    /** Mật khẩu ứng dụng Gmail: Google hiển thị theo nhóm "abcd efgh ijkl mnop", nên bỏ mọi khoảng trắng nếu người dùng dán cả dấu cách. */
+    private static function matKhau(): string
+    {
+        return preg_replace('/\s+/', '', (string)MAIL_PASSWORD);
+    }
+
     /** Đã bật và đủ thông tin đăng nhập chưa. */
     public static function sanSang(): bool
     {
@@ -17,7 +23,10 @@ class Mailer
     }
 
     /** @return array{0:bool,1:?string} [thành công, lý do lỗi] */
-    public static function gui(string $den, string $tenNguoiNhan, string $tieuDe, string $html, string $text): array
+    /**
+     * @param array $dinhKem danh sách tệp đính kèm tạo trong bộ nhớ: [['noi_dung' => bytes, 'ten' => 'a.pdf', 'loai' => 'application/pdf'], ...]
+     */
+    public static function gui(string $den, string $tenNguoiNhan, string $tieuDe, string $html, string $text, array $dinhKem = []): array
     {
         if (!is_file(self::LIB . 'PHPMailer.php')) {
             return [false, 'Chưa cài thư viện PHPMailer (thư mục backend/Libs/PHPMailer).'];
@@ -40,7 +49,7 @@ class Mailer
             $m->SMTPAuth = (bool)MAIL_AUTH;
             if (MAIL_AUTH) {
                 $m->Username = MAIL_USERNAME;
-                $m->Password = MAIL_PASSWORD;
+                $m->Password = self::matKhau();
             }
             if (MAIL_SECURE === 'ssl') {
                 $m->SMTPSecure = \PHPMailer\PHPMailer\PHPMailer::ENCRYPTION_SMTPS;
@@ -58,6 +67,11 @@ class Mailer
             $m->Subject = $tieuDe;
             $m->Body    = $html;
             $m->AltBody = $text;
+            foreach ($dinhKem as $tep) {
+                if (!empty($tep['noi_dung']) && !empty($tep['ten'])) {
+                    $m->addStringAttachment($tep['noi_dung'], $tep['ten'], \PHPMailer\PHPMailer\PHPMailer::ENCODING_BASE64, $tep['loai'] ?? 'application/octet-stream');
+                }
+            }
             $m->send();
             return [true, null];
         } catch (\Throwable $e) {
