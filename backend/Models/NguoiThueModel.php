@@ -241,7 +241,48 @@ class NguoiThueModel {
              LIMIT 1"
         );
         $s->execute([$account_id]);
-        return $s->fetch();
+        $result = $s->fetch();
+        if ($result && !empty($result['hop_dong_id'])) {
+            return $result;
+        }
+
+        // Người ở cùng không nằm trong bảng nguoi_thue (chủ hợp đồng).
+        // Tìm hợp đồng của họ qua hồ sơ người ở cùng và khớp tài khoản
+        // theo CCCD, số điện thoại hoặc họ tên.
+        $fallback = $this->db->prepare(
+            "SELECT COALESCE(na.id, 0) AS id,
+                    ntp.ho_ten, ntp.cccd, ntp.sdt, ntp.ngay_sinh, ntp.gioi_tinh,
+                    ntp.que_quan AS dia_chi, ntp.avatar, a.id AS account_id,
+                    hd.id AS hop_dong_id, hd.trang_thai AS hd_trang_thai,
+                    hd.ngay_bat_dau, hd.ngay_ket_thuc, hd.tien_coc, hd.ghi_chu,
+                    p.so_phong, p.id AS phong_id, p.gia,
+                    k.ten_khu
+             FROM account a
+             LEFT JOIN nguoi_thue na ON na.account_id = a.id
+             JOIN nguoi_thue_phong ntp ON
+                    (na.id IS NOT NULL AND ntp.cccd <> '' AND na.cccd <> '' AND ntp.cccd = na.cccd)
+                 OR (na.id IS NOT NULL AND ntp.sdt <> '' AND na.sdt <> '' AND ntp.sdt = na.sdt)
+                 OR (na.id IS NOT NULL AND LOWER(TRIM(ntp.ho_ten)) = LOWER(TRIM(na.ho_ten)))
+                 OR (a.sdt <> '' AND ntp.sdt <> '' AND a.sdt = ntp.sdt)
+                 OR (LOWER(TRIM(ntp.ho_ten)) = LOWER(TRIM(a.ho_ten)))
+             JOIN hop_dong hd ON hd.id = ntp.hop_dong_id
+                            AND hd.trang_thai = 'hieu_luc'
+             JOIN phong p ON p.id = hd.phong_id
+             LEFT JOIN khu_tro k ON k.id = p.khu_id
+             WHERE a.id = ?
+             ORDER BY
+                CASE
+                    WHEN ntp.cccd <> '' AND na.cccd <> '' AND ntp.cccd = na.cccd THEN 0
+                    WHEN ntp.sdt <> '' AND na.sdt <> '' AND ntp.sdt = na.sdt THEN 1
+                    WHEN a.sdt <> '' AND ntp.sdt <> '' AND a.sdt = ntp.sdt THEN 2
+                    WHEN LOWER(TRIM(ntp.ho_ten)) = LOWER(TRIM(a.ho_ten)) THEN 3
+                    ELSE 4
+                END,
+                hd.id DESC
+             LIMIT 1"
+        );
+        $fallback->execute([$account_id]);
+        return $fallback->fetch() ?: $result;
     }
 
     public function linkAccount(int $id, ?int $account_id): bool {
