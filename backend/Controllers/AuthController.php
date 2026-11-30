@@ -23,6 +23,8 @@ class AuthController {
     }
 
     public function login() {
+        // Kích hoạt NguoiThueModel để đảm bảo đã dọn sạch tài khoản cũ (và giải phóng Gmail/google_id) ngay khi mở trang đăng nhập
+        try { new NguoiThueModel(); } catch (Throwable $e) {}
         if (!empty($_SESSION['user'])) {
             header('Location: index.php?controller=dashboard&action=index');
             exit;
@@ -94,6 +96,7 @@ class AuthController {
 
     /** Chuyển sang trang đăng nhập của Google. */
     public function googleStart() {
+        try { new NguoiThueModel(); } catch (Throwable $e) {}
         if (!empty($_SESSION['user'])) {
             header('Location: index.php?controller=dashboard&action=index');
             exit;
@@ -218,6 +221,7 @@ class AuthController {
     }
 
     public function register() {
+        try { new NguoiThueModel(); } catch (Throwable $e) {}
         if (!empty($_SESSION['user'])) {
             header('Location: index.php?controller=dashboard&action=index');
             exit;

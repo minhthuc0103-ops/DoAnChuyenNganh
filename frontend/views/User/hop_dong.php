@@ -9,13 +9,19 @@ require_once 'frontend/views/Layouts/header.php';
     <p>Thông tin hợp đồng thuê phòng</p>
   </div>
   <div class="header-actions" style="display:flex;gap:10px;">
+    <?php if (empty($laNguoiOCung)): ?>
     <a href="index.php?controller=bangiao&action=index" class="btn btn-primary">📦 Bàn giao & Báo trả phòng</a>
+    <?php endif; ?>
     <a href="index.php?controller=user&action=index" class="btn btn-outline">← Phòng của tôi</a>
   </div>
 </div>
 
 <?php if (!empty($_GET['err'])): ?>
 <div class="msg-alert msg-error">⚠ <?= htmlspecialchars($_GET['err']) ?></div>
+<?php endif; ?>
+
+<?php if (!empty($laNguoiOCung) && $hopDong): ?>
+<div class="msg-alert msg-info">👥 Bạn được ghi là <b>người ở cùng</b> trong hợp đồng này nên chỉ xem được. Các thao tác như thêm người ở cùng, báo trả phòng do người đứng tên thực hiện.</div>
 <?php endif; ?>
 
 <?php if (!$hopDong): ?>
@@ -136,7 +142,8 @@ require_once 'frontend/views/Layouts/header.php';
 </div>
 <?php endif; ?>
 
-<!-- YEU CAU THEM NGUOI O CUNG -->
+<!-- YEU CAU THEM NGUOI O CUNG (chỉ người đứng tên hợp đồng) -->
+<?php if (empty($laNguoiOCung)): ?>
 <?php
   $daDayPhong = count($phong_nguoi) >= (int)($sucChuaPhong ?? 4);
   $ttOCungMap = [
@@ -232,6 +239,7 @@ require_once 'frontend/views/Layouts/header.php';
   </div>
   <?php endif; ?>
 </div>
+<?php endif; // đóng: if (empty($laNguoiOCung)) ?>
 
 <!-- XE ĐĂNG KÝ -->
 <?php if (!empty($xeList)): ?>

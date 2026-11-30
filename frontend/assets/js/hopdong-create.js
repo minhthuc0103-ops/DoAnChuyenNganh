@@ -634,9 +634,37 @@ window.removeOCung = function (idx) {
 
   const CAC_O_TU_DIEN = [['cccd', ''], ['sdt', ''], ['ngay_sinh', ''], ['gioi_tinh', 'nam']];
 
+  /** Xóa hết dòng xe của một khối người ở cùng (dùng khi đổi người / bỏ chọn). */
+  function xoaXe(block) {
+    const ds = block.querySelector('[id^="ocXeList_"]');
+    if (!ds) return null;
+    const ocIdx = ds.id.replace('ocXeList_', '');
+    ds.textContent = '';
+    ocXeCounts[ocIdx] = 0;
+    return ocIdx;
+  }
+
+  /** Điền xe đã đăng ký của người được chọn (tối đa 2 xe) vào khối người ở cùng. */
+  function datXe(block, xeList) {
+    const ocIdx = xoaXe(block);
+    if (!ocIdx) return;
+    (xeList || []).slice(0, 2).forEach(xe => {
+      window.addOCXe(ocIdx);
+      const hang = block.querySelector('[id^="ocxe_' + ocIdx + '_"]:last-child');
+      if (!hang) return;
+      const bs = hang.querySelector('[name$="[bien_so]"]');
+      const lx = hang.querySelector('[name$="[loai_xe]"]');
+      const ms = hang.querySelector('[name$="[mau_sac]"]');
+      if (bs) bs.value = (xe.bien_so || '').toUpperCase();
+      if (lx) lx.value = xe.loai_xe || 'xe_may';
+      if (ms) ms.value = xe.mau_sac || '';
+    });
+  }
+
   /** Bỏ chọn: xóa các ô đã tự điền từ người đó để không thành "tên mới + CCCD người cũ". */
   function boChon(block) {
     CAC_O_TU_DIEN.forEach(c => dat(block, c[0], '', c[1]));
+    xoaXe(block);
     delete block.dataset.ntId; delete block.dataset.ntTen;
   }
 
@@ -647,11 +675,24 @@ window.removeOCung = function (idx) {
     dat(block, 'sdt', u.sdt);
     dat(block, 'ngay_sinh', u.ngay_sinh);
     dat(block, 'gioi_tinh', u.gioi_tinh, 'nam');
+    datXe(block, u.xe);
     block.dataset.ntId = u.id;
     block.dataset.ntTen = u.ho_ten;
     dong();
     if (typeof capNhatTongNguoiXe === 'function') capNhatTongNguoiXe();
   }
+
+  // Gõ đúng họ tên của một người trong danh sách (không phân biệt hoa thường, dấu) rồi rời ô: tự chọn người đó,
+  // điền luôn CCCD, SĐT, ngày sinh và xe đã đăng ký. Trùng tên nhiều người thì không tự chọn, để chủ trọ bấm chọn.
+  document.addEventListener('focusout', e => {
+    if (!isNameInput(e.target)) return;
+    const block = e.target.closest('.oc-block');
+    if (!block || block.dataset.ntId) return;
+    const ten = boDau(e.target.value.trim()).replace(/\s+/g, ' ');
+    if (!ten) return;
+    const khop = ungVienConLai(block).filter(u => boDau(u.ho_ten.trim()).replace(/\s+/g, ' ') === ten);
+    if (khop.length === 1) chon(e.target, khop[0]);
+  });
 
   document.addEventListener('focusin', e => { if (isNameInput(e.target)) ve(e.target); });
   document.addEventListener('click',   e => {

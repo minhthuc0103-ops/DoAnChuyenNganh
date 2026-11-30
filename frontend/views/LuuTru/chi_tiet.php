@@ -79,15 +79,21 @@ $dong = function (string $nhan, $giaTri) {
   </div>
 </div>
 
-<?php if (!empty($item['cccd_truoc']) || !empty($item['cccd_sau'])): ?>
+<?php
+  $cccdTruocShow = !empty($item['anh_cccd_truoc']) ? $item['anh_cccd_truoc'] : ($item['cccd_truoc'] ?? '');
+  $cccdSauShow   = !empty($item['anh_cccd_sau'])   ? $item['anh_cccd_sau']   : ($item['cccd_sau'] ?? '');
+?>
+<?php if (!empty($cccdTruocShow) || !empty($cccdSauShow)): ?>
 <div class="card" style="padding:22px;margin-top:18px;">
-  <div style="font-size:12px;font-weight:700;color:var(--text2);margin-bottom:12px;text-transform:uppercase;letter-spacing:.5px;">🪪 Ảnh CCCD / CMND</div>
+  <div style="font-size:12px;font-weight:700;color:var(--text2);margin-bottom:12px;text-transform:uppercase;letter-spacing:.5px;">🪪 Ảnh CCCD / CMND đính kèm</div>
   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;">
-    <?php foreach (['cccd_truoc' => 'Mặt trước', 'cccd_sau' => 'Mặt sau'] as $f => $nhan): ?>
+    <?php foreach (['Mặt trước' => $cccdTruocShow, 'Mặt sau' => $cccdSauShow] as $nhan => $duongDanAnh): ?>
       <div>
         <div style="font-size:11px;color:var(--text3);margin-bottom:6px;font-weight:600;"><?= $nhan ?></div>
-        <?php if (!empty($item[$f])): ?>
-          <img src="<?= htmlspecialchars($item[$f]) ?>" alt="<?= $nhan ?>" style="width:100%;max-height:220px;object-fit:contain;border-radius:10px;border:1px solid var(--border);background:var(--bg3);" onerror="this.replaceWith(document.createTextNode('Không tải được ảnh'))">
+        <?php if (!empty($duongDanAnh)): ?>
+          <a href="<?= htmlspecialchars($duongDanAnh) ?>" target="_blank">
+            <img src="<?= htmlspecialchars($duongDanAnh) ?>" alt="<?= $nhan ?>" style="width:100%;max-height:220px;object-fit:contain;border-radius:10px;border:1px solid var(--border);background:var(--bg3);" onerror="this.replaceWith(document.createTextNode('Không tải được ảnh'))">
+          </a>
         <?php else: ?>
           <div style="padding:30px;text-align:center;color:var(--text3);border:1px dashed var(--border);border-radius:10px;font-size:13px;">Chưa có ảnh</div>
         <?php endif; ?>

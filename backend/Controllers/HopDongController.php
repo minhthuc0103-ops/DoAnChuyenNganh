@@ -59,6 +59,9 @@ class HopDongController {
             if (trim((string)$r['cccd']) !== '') $cccdCoHD[trim($r['cccd'])] = true;
             if (trim((string)$r['sdt'])  !== '') $sdtCoHD[trim($r['sdt'])]   = true;
         }
+        // Xe người dùng đã tự đăng ký trong hồ sơ: [account_id => [xe...]], tự điền vào form khi chọn người đó (người làm HĐ và người ở cùng)
+        $xeDangKyMap = (new XeDangKyModel())->getByAccounts(array_column($nguoiThueList, 'account_id'));
+
         $ungVienOCung = [];
         $daThayCccd = $daThaySdt = $daThayId = [];
         foreach ($nguoiThueList as $nt) {
@@ -78,6 +81,7 @@ class HopDongController {
                 'sdt'       => $sdt,
                 'ngay_sinh' => (string)($nt['ngay_sinh'] ?? ''),
                 'gioi_tinh' => in_array($nt['gioi_tinh'] ?? '', ['nam', 'nu', 'khac'], true) ? $nt['gioi_tinh'] : 'nam',
+                'xe'        => array_slice(array_values($xeDangKyMap[(int)($nt['account_id'] ?? 0)] ?? []), 0, 2),
             ];
         }
 
@@ -87,9 +91,6 @@ class HopDongController {
              WHERE vai_tro = 'user'
              ORDER BY ho_ten, username"
         )->fetchAll();
-
-        // Xe người dùng đã tự đăng ký trong hồ sơ: [account_id => [xe...]], tự điền vào form khi chọn người đó
-        $xeDangKyMap = (new XeDangKyModel())->getByAccounts(array_column($nguoiThueList, 'account_id'));
 
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             Csrf::check();
