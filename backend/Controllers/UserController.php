@@ -42,13 +42,21 @@ class UserController {
         $xeList     = [];
         $sucChuaPhong = 4;
 
-        if ($nguoi_thue && !empty($nguoi_thue['hop_dong_id'])) {
+        // Người đứng tên hợp đồng thì dùng hợp đồng của mình; nếu không, kiểm tra có được ghi là NGƯỜI Ở CÙNG không (chỉ xem)
+        $hdIdXem = ($nguoi_thue && !empty($nguoi_thue['hop_dong_id'])) ? (int)$nguoi_thue['hop_dong_id'] : 0;
+        $laNguoiOCung = false;
+        if (!$hdIdXem) {
+            $hdIdXem = $this->nguoiThueModel->getHopDongIdNguoiOCung($account_id);
+            $laNguoiOCung = $hdIdXem > 0;
+        }
+
+        if ($hdIdXem) {
             $hdModel  = new HopDongModel();
-            $hopDong  = $hdModel->getById((int)$nguoi_thue['hop_dong_id']);
-            $phong_nguoi = $this->ntp->getByHopDong((int)$nguoi_thue['hop_dong_id']);
+            $hopDong  = $hdModel->getById($hdIdXem);
+            $phong_nguoi = $this->ntp->getByHopDong($hdIdXem);
 
             $xeModel = new XeModel();
-            $xeList  = $xeModel->getByHopDong((int)$nguoi_thue['hop_dong_id']);
+            $xeList  = $xeModel->getByHopDong($hdIdXem);
 
             if ($hopDong && !empty($hopDong['phong_id'])) {
                 $db = Database::getInstance();
