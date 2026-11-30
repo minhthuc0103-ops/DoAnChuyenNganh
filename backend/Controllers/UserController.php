@@ -406,6 +406,184 @@ class UserController {
         $account_id = (int)($_SESSION['user_id'] ?? 0);
         $nguoi_thue = $this->nguoiThueModel->getByAccountId($account_id);
         $luuTruModel = new LuuTruModel();
+        $error = '';
+        $success = '';
+
+        // Xử lý người thuê gửi tờ khai báo lưu trú hoặc xóa tờ khai đang chờ duyệt
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            Csrf::check();
+            $act = $_POST['_action'] ?? 'create_luu_tru';
+
+            if ($act === 'cancel_luu_tru') {
+                $idDel = (int)($_POST['id'] ?? 0);
+                if ($idDel > 0 && $luuTruModel->userCanView($account_id, $idDel)) {
+                    $item = $luuTruModel->getById($idDel);
+                    if ($item && $item['trang_thai'] === 'cho_khai_bao') {
+                        $luuTruModel->delete($idDel);
+                        $success = 'Đã rút lại tờ khai báo lưu trú!';
+                    } else {
+                        $error = 'Chỉ có thể rút lại tờ khai đang ở trạng thái Chờ xác nhận!';
+                    }
+                }
+            } elseif ($act === 'create_luu_tru') {
+                $db = Database::getInstance();
+                $phong_id = (int)($nguoi_thue['phong_id'] ?? ($_POST['phong_id'] ?? 0));
+                if (!$phong_id) {
+                    $error = 'Vui lòng chọn phòng trọ đang ở để gửi khai báo lưu trú!';
+                } else {
+                    if (!$nguoi_thue || empty($nguoi_thue['id'])) {
+                        $accRow = $db->prepare("SELECT ho_ten, sdt FROM account WHERE id = ? LIMIT 1");
+                        $accRow->execute([$account_id]);
+                        $accInfo = $accRow->fetch();
+                        $db->prepare("INSERT INTO nguoi_thue (account_id, ho_ten, sdt, cccd, dia_chi) VALUES (?, ?, ?, '', '')")
+                           ->execute([$account_id, $accInfo['ho_ten'] ?? ($_POST['ho_ten'] ?? 'Người thuê'), $accInfo['sdt'] ?? ($_POST['sdt'] ?? '')]);
+                        $ntId = (int)$db->lastInsertId();
+                        $nguoi_thue = $this->nguoiThueModel->getByAccountId($account_id) ?: ['id' => $ntId, 'ho_ten' => $accInfo['ho_ten'] ?? 'Người thuê'];
+                    }
+                    $loai_luu_tru  = in_array($_POST['loai_luu_tru'] ?? 'thuong_xuyen', ['thuong_xuyen', 'khach_qua_dem'], true)
+                        ? $_POST['loai_luu_tru']
+                        : 'thuong_xuyen';
+                    $ho_ten        = trim($_POST['ho_ten'] ?? '');
+                    $cccd          = preg_replace('/\s+/', '', trim($_POST['cccd'] ?? ''));
+                    $ngay_sinh     = trim($_POST['ngay_sinh'] ?? '') ?: null;
+                    $gioi_tinh     = in_array($_POST['gioi_tinh'] ?? 'nam', ['nam', 'nu', 'khac'], true) ? $_POST['gioi_tinh'] : 'nam';
+                    $ngay_cap_cccd = trim($_POST['ngay_cap_cccd'] ?? '') ?: null;
+                    $noi_cap_cccd  = trim($_POST['noi_cap_cccd'] ?? '') ?: 'Cục Cảnh sát QLHC về TTXH';
+                    $sdt           = trim($_POST['sdt'] ?? '');
+                    $thuong_tru    = trim($_POST['thuong_tru'] ?? '');
+                    $nghe_nghiep   = trim($_POST['nghe_nghiep'] ?? '') ?: ($loai_luu_tru === 'khach_qua_dem' ? 'Bạn / Người thân qua chơi' : 'Lao động / Sinh viên');
+                    $ngay_den      = trim($_POST['ngay_den'] ?? '') ?: date('Y-m-d');
+                    $ngay_di       = trim($_POST['ngay_di'] ?? '') ?: ($loai_luu_tru === 'khach_qua_dem' ? date('Y-m-d', strtotime($ngay_den . ' +2 days')) : null);
+                    $ly_do         = trim($_POST['ly_do'] ?? '') ?: ($loai_luu_tru === 'khach_qua_dem' ? 'Bạn / Người thân qua chơi, ở lại 1-2 hôm' : 'Thuê trọ để sinh sống, học tập và làm việc');
+                    $ghi_chu       = trim($_POST['ghi_chu'] ?? '');
+
+                    // Xử lý chụp / tải ảnh CCCD mặt trước & mặt sau
+                    $uploadDir = 'public/uploads/cccd/';
+                    if (!is_dir($uploadDir)) {
+                        @mkdir($uploadDir, 0755, true);
+                    }
+                    $anhCccdTruoc = null;
+                    $anhCccdSau   = null;
+                    foreach (['anh_cccd_truoc', 'anh_cccd_sau'] as $field) {
+                        if (!empty($_FILES[$field]['tmp_name']) && is_uploaded_file($_FILES[$field]['tmp_name'])) {
+                            $ext = strtolower(pathinfo($_FILES[$field]['name'] ?? '', PATHINFO_EXTENSION));
+                            if (!in_array($ext, ['jpg', 'jpeg', 'png', 'webp'], true)) {
+                                $error = 'Ảnh chụp CCCD chỉ chấp nhận định dạng JPG, JPEG, PNG hoặc WEBP!';
+                                break;
+                            }
+                            if (($_FILES[$field]['size'] ?? 0) > 8 * 1024 * 1024) {
+                                $error = 'Ảnh chụp CCCD tối đa 8MB!';
+                                break;
+                            }
+                            $fname = 'lt_' . $field . '_' . $account_id . '_' . time() . '_' . rand(100, 999) . '.' . $ext;
+                            if (move_uploaded_file($_FILES[$field]['tmp_name'], $uploadDir . $fname)) {
+                                if ($field === 'anh_cccd_truoc') {
+                                    $anhCccdTruoc = $uploadDir . $fname;
+                                } else {
+                                    $anhCccdSau = $uploadDir . $fname;
+                                }
+                            }
+                        }
+                    }
+
+                    // Nếu người thuê khai báo cho chính mình mà chưa chụp ảnh mới, tự lấy ảnh CCCD sẵn có trong hồ sơ
+                    if (!$anhCccdTruoc && !empty($nguoi_thue['cccd_truoc']) && $cccd === ($nguoi_thue['cccd'] ?? '')) {
+                        $anhCccdTruoc = $nguoi_thue['cccd_truoc'];
+                    }
+                    if (!$anhCccdSau && !empty($nguoi_thue['cccd_sau']) && $cccd === ($nguoi_thue['cccd'] ?? '')) {
+                        $anhCccdSau = $nguoi_thue['cccd_sau'];
+                    }
+
+                    if ($error !== '') {
+                        // Có lỗi upload ảnh
+                    } elseif ($ho_ten === '' || $cccd === '') {
+                        $error = 'Vui lòng nhập đầy đủ Họ và tên và Số CCCD / Định danh cá nhân!';
+                    } elseif (!preg_match('/^\d{9,15}$/', $cccd)) {
+                        $error = 'Số CCCD / CMND phải từ 9 đến 15 chữ số!';
+                    } elseif ($loai_luu_tru === 'khach_qua_dem' && !$anhCccdTruoc) {
+                        $error = 'Vui lòng chụp hoặc tải lên ít nhất Ảnh CCCD mặt trước của bạn qua chơi!';
+                    } else {
+                        $chk = $db->prepare("SELECT id, trang_thai FROM khai_bao_luu_tru WHERE phong_id = ? AND cccd = ? AND trang_thai != 'ket_thuc' LIMIT 1");
+                        $chk->execute([$phong_id, $cccd]);
+                        $existing = $chk->fetch();
+
+                        if ($existing) {
+                            if ($existing['trang_thai'] === 'cho_khai_bao') {
+                                $luuTruModel->update((int)$existing['id'], [
+                                    'phong_id'       => $phong_id,
+                                    'loai_luu_tru'   => $loai_luu_tru,
+                                    'ho_ten'         => $ho_ten,
+                                    'ngay_sinh'      => $ngay_sinh,
+                                    'gioi_tinh'      => $gioi_tinh,
+                                    'cccd'           => $cccd,
+                                    'ngay_cap_cccd'  => $ngay_cap_cccd,
+                                    'noi_cap_cccd'   => $noi_cap_cccd,
+                                    'anh_cccd_truoc' => $anhCccdTruoc,
+                                    'anh_cccd_sau'   => $anhCccdSau,
+                                    'sdt'            => $sdt,
+                                    'thuong_tru'     => $thuong_tru,
+                                    'nghe_nghiep'    => $nghe_nghiep,
+                                    'ngay_den'       => $ngay_den,
+                                    'ngay_di'        => $ngay_di,
+                                    'ly_do'          => $ly_do,
+                                    'ma_dvc'         => null,
+                                    'trang_thai'     => 'cho_khai_bao',
+                                    'ghi_chu'        => $ghi_chu ?: ($loai_luu_tru === 'khach_qua_dem' ? 'Khách/Bạn qua chơi 1-2 hôm' : 'Người thuê tự khai báo và gửi cập nhật')
+                                ]);
+                                $success = 'Đã cập nhật thông tin tờ khai lưu trú và gửi lại cho Admin xác nhận!';
+                            } else {
+                                $error = "Số CCCD $cccd đã được đăng ký lưu trú tại phòng này!";
+                            }
+                        } else {
+                            $luuTruModel->create([
+                                'phong_id'       => $phong_id,
+                                'loai_luu_tru'   => $loai_luu_tru,
+                                'nguoi_thue_id'  => (int)$nguoi_thue['id'],
+                                'ho_ten'         => $ho_ten,
+                                'ngay_sinh'      => $ngay_sinh,
+                                'gioi_tinh'      => $gioi_tinh,
+                                'cccd'           => $cccd,
+                                'ngay_cap_cccd'  => $ngay_cap_cccd,
+                                'noi_cap_cccd'   => $noi_cap_cccd,
+                                'anh_cccd_truoc' => $anhCccdTruoc,
+                                'anh_cccd_sau'   => $anhCccdSau,
+                                'sdt'            => $sdt,
+                                'thuong_tru'     => $thuong_tru,
+                                'nghe_nghiep'    => $nghe_nghiep,
+                                'ngay_den'       => $ngay_den,
+                                'ngay_di'        => $ngay_di,
+                                'ly_do'          => $ly_do,
+                                'ma_dvc'         => null,
+                                'trang_thai'     => 'cho_khai_bao',
+                                'ghi_chu'        => $ghi_chu ?: ($loai_luu_tru === 'khach_qua_dem' ? 'Khách/Bạn qua chơi 1-2 hôm (kèm ảnh CCCD)' : 'Người thuê tự khai báo qua cổng thông tin')
+                            ]);
+
+                            try {
+                                $adminIds = $db->query("SELECT id FROM account WHERE vai_tro IN ('quan_ly','chu_tro')")->fetchAll(PDO::FETCH_COLUMN);
+                                if (!empty($adminIds)) {
+                                    $pRow = (new PhongModel())->getById($phong_id);
+                                    $soPhong = $pRow['so_phong'] ?? ($nguoi_thue['so_phong'] ?? '');
+                                    $loaiLabel = $loai_luu_tru === 'khach_qua_dem' ? 'Bạn qua chơi 1-2 hôm' : 'Lưu trú dài hạn';
+                                    $tieuDe = "Khai báo lưu trú ($loaiLabel) — Phòng $soPhong";
+                                    $noiDung = "Người thuê {$nguoi_thue['ho_ten']} (Phòng $soPhong) vừa gửi tờ khai báo lưu trú ($loaiLabel):\n"
+                                             . "• Họ và tên: $ho_ten\n"
+                                             . "• Số CCCD: $cccd\n"
+                                             . "• Thời gian: " . date('d/m/Y', strtotime($ngay_den)) . ($ngay_di ? ' đến ' . date('d/m/Y', strtotime($ngay_di)) : '') . "\n"
+                                             . "Vui lòng kiểm tra ảnh CCCD và xác nhận tiếp nhận hồ sơ lưu trú.";
+                                    (new ThongBaoModel())->createRieng($tieuDe, $noiDung, 'khac', $nguoi_thue['ho_ten'] ?? 'Người thuê', $adminIds);
+                                }
+                            } catch (Throwable $e) {}
+
+                            $success = $loai_luu_tru === 'khach_qua_dem'
+                                ? '🎉 Đã gửi khai báo lưu trú cho bạn qua chơi (kèm ảnh CCCD) thành công! Admin sẽ xác nhận cho bạn.'
+                                : '🎉 Đã gửi tờ khai báo lưu trú thành công! Admin/Chủ trọ sẽ kiểm tra và xác nhận cho bạn.';
+                        }
+                    }
+                }
+            }
+        }
+
+        $phongs = (new PhongModel())->getAll();
         $list = $luuTruModel->getByAccountId($account_id);
         $title = 'Thông tin khai báo lưu trú của tôi';
         require 'frontend/views/User/luu_tru.php';

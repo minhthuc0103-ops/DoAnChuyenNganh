@@ -146,7 +146,34 @@ class LuuTruController {
         $maDvc  = trim($_POST['ma_dvc'] ?? '');
 
         if ($id && in_array($status, ['cho_khai_bao', 'da_gui_dvc', 'da_tiep_nhan', 'ket_thuc'])) {
+            $item = $this->model->getById($id);
             $this->model->updateStatus($id, $status, $maDvc ?: null);
+
+            // Gửi thông báo cho người thuê của phòng khi Admin xác nhận / cập nhật trạng thái lưu trú
+            if ($item && in_array($status, ['da_gui_dvc', 'da_tiep_nhan'], true)) {
+                try {
+                    $db = Database::getInstance();
+                    $sAcc = $db->prepare(
+                        "SELECT DISTINCT nt.account_id
+                         FROM nguoi_thue nt
+                         LEFT JOIN hop_dong hd ON hd.nguoi_thue_id = nt.id AND hd.trang_thai = 'hieu_luc'
+                         WHERE (nt.id = ? OR hd.phong_id = ?) AND nt.account_id IS NOT NULL"
+                    );
+                    $sAcc->execute([(int)$item['nguoi_thue_id'], (int)$item['phong_id']]);
+                    $userIds = array_map('intval', $sAcc->fetchAll(PDO::FETCH_COLUMN));
+                    if (!empty($userIds)) {
+                        $statusTxt = $status === 'da_tiep_nhan'
+                            ? '✅ Đã được Admin xác nhận & tiếp nhận'
+                            : '🌐 Đã được Admin gửi lên Cổng Dịch vụ công';
+                        $tieuDe = "Cập nhật khai báo lưu trú: {$item['ho_ten']}";
+                        $noiDung = "Hồ sơ khai báo lưu trú của {$item['ho_ten']} (CCCD: {$item['cccd']} - Phòng {$item['so_phong']}) đã được cập nhật:\n"
+                                 . "• Trạng thái: $statusTxt\n"
+                                 . ($maDvc !== '' ? "• Mã hồ sơ DVC: $maDvc\n" : '')
+                                 . "Bạn có thể vào mục Khai báo lưu trú để xem chi tiết và tải Mẫu CT01.";
+                        (new ThongBaoModel())->createRieng($tieuDe, $noiDung, 'khac', $_SESSION['ho_ten'] ?? 'Quản lý', $userIds);
+                    }
+                } catch (Throwable $e) {}
+            }
         }
 
         header('Location: index.php?controller=luutru&action=index&msg=status_updated');
