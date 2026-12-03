@@ -14,29 +14,61 @@ class BanGiaoController
         return in_array($_SESSION['vai_tro'] ?? '', ['quan_ly', 'chu_tro'], true);
     }
 
-    private function uploadFile(array $file, string $folder = 'ban_giao', string $prefix = 'bg_'): ?string
+    private function uploadMultipleFiles(?array $fileInput, string $folder = 'ban_giao', string $prefix = 'bg_', int $limit = 10): array
     {
-        if (empty($file['tmp_name']) || !is_uploaded_file($file['tmp_name'])) {
-            return null;
+        if (empty($fileInput) || empty($fileInput['tmp_name'])) {
+            return [];
         }
 
-        $allowedExts = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
-        $ext = strtolower(pathinfo($file['name'] ?? '', PATHINFO_EXTENSION));
-        if (!in_array($ext, $allowedExts, true)) {
-            return null;
+        $tmpNames = $fileInput['tmp_name'];
+        $names    = $fileInput['name'] ?? '';
+        $errors   = $fileInput['error'] ?? 0;
+        $sizes    = $fileInput['size'] ?? 0;
+        $types    = $fileInput['type'] ?? '';
+
+        if (!is_array($tmpNames)) {
+            $tmpNames = [$tmpNames];
+            $names    = [$names];
+            $errors   = [$errors];
+            $sizes    = [$sizes];
+            $types    = [$types];
         }
 
+        $allowedExts  = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
+        $allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
         $dir = 'public/uploads/' . trim($folder, '/') . '/';
         if (!is_dir($dir)) {
             mkdir($dir, 0777, true);
         }
 
-        $name = $prefix . date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '.' . $ext;
-        $target = $dir . $name;
-        if (move_uploaded_file($file['tmp_name'], $target)) {
-            return $target;
+        $uploaded = [];
+        foreach ($tmpNames as $i => $tmp) {
+            if (count($uploaded) >= $limit) break;
+            if (empty($tmp) || !is_uploaded_file($tmp)) continue;
+            if (($errors[$i] ?? UPLOAD_ERR_OK) !== UPLOAD_ERR_OK) continue;
+            if (($sizes[$i] ?? 0) > 5 * 1024 * 1024) continue;
+
+            $ext = strtolower(pathinfo((string)($names[$i] ?? ''), PATHINFO_EXTENSION));
+            $mime = function_exists('mime_content_type') ? (string)mime_content_type($tmp) : (string)($types[$i] ?? '');
+            if (!in_array($ext, $allowedExts, true) || ($mime !== '' && !in_array($mime, $allowedMimes, true))) {
+                continue;
+            }
+
+            $fileName = $prefix . date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '.' . $ext;
+            $target = $dir . $fileName;
+            if (move_uploaded_file($tmp, $target)) {
+                $uploaded[] = $target;
+            }
         }
-        return null;
+        return $uploaded;
+    }
+
+    private function mergeImages(array $existing, array $toRemove, array $newlyUploaded, int $limit = 10): array
+    {
+        $removeSet = array_flip(array_map('strval', $toRemove));
+        $kept = array_values(array_filter($existing, fn($p) => !isset($removeSet[(string)$p])));
+        $merged = array_values(array_unique(array_merge($kept, $newlyUploaded)));
+        return array_slice($merged, 0, $limit);
     }
 
     public function index(): void
@@ -112,9 +144,10 @@ class BanGiaoController
                     }
                 }
 
-                $anhBanGiao = null;
-                if (!empty($_FILES['anh_ban_giao'])) {
-                    $anhBanGiao = $this->uploadFile($_FILES['anh_ban_giao'], 'ban_giao', 'bg_');
+                $anhTruocList = $this->uploadMultipleFiles($_FILES['anh_truoc'] ?? null, 'ban_giao', 'bg_truoc_');
+                $anhSauList   = $this->uploadMultipleFiles($_FILES['anh_sau'] ?? null, 'ban_giao', 'bg_sau_');
+                if (empty($anhTruocList) && !empty($_FILES['anh_ban_giao'])) {
+                    $anhTruocList = $this->uploadMultipleFiles($_FILES['anh_ban_giao'], 'ban_giao', 'bg_');
                 }
 
                 $bbId = $this->model->createBienBan([
@@ -127,7 +160,9 @@ class BanGiaoController
                     'chi_so_dien'       => $chiSoDien,
                     'chi_so_nuoc'       => $chiSoNuoc,
                     'danh_sach_tai_san' => json_encode($taiSan, JSON_UNESCAPED_UNICODE),
-                    'anh_ban_giao'      => $anhBanGiao,
+                    'anh_ban_giao'      => $anhTruocList[0] ?? null,
+                    'anh_truoc'         => BanGiaoModel::encodeImages($anhTruocList),
+                    'anh_sau'           => BanGiaoModel::encodeImages($anhSauList),
                     'ghi_chu'           => $ghiChu
                 ]);
 
@@ -167,8 +202,50 @@ class BanGiaoController
         }
 
         $danhSachTaiSan = json_decode($bb['danh_sach_tai_san'] ?? '[]', true) ?: [];
+        $hinhAnh = BanGiaoModel::getBienBanImages($bb);
         $title = 'Biên bản ' . ($bb['loai'] === 'tra_phong' ? 'trả phòng' : 'nhận phòng') . ' #' . $bb['ma_bien_ban'];
         require 'frontend/views/BanGiao/xem_bien_ban.php';
+    }
+
+    // Admin bổ sung / cập nhật hình ảnh bàn giao trước và sau trên biên bản đã lập
+    public function capNhatAnhBienBan(): void
+    {
+        if (!$this->isAdmin()) {
+            header('Location: index.php?controller=bangiao&action=index');
+            exit;
+        }
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+            header('Location: index.php?controller=bangiao&action=index&tab=ban_giao');
+            exit;
+        }
+        Csrf::check();
+
+        $id = (int)($_POST['id'] ?? 0);
+        $bb = $this->model->getBienBanById($id);
+        if (!$bb) {
+            header('Location: index.php?controller=bangiao&action=index&tab=ban_giao');
+            exit;
+        }
+
+        $current     = BanGiaoModel::getBienBanImages($bb);
+        $removeTruoc = is_array($_POST['remove_anh_truoc'] ?? null) ? $_POST['remove_anh_truoc'] : [];
+        $removeSau   = is_array($_POST['remove_anh_sau'] ?? null) ? $_POST['remove_anh_sau'] : [];
+
+        $newTruoc = $this->uploadMultipleFiles($_FILES['anh_truoc'] ?? null, 'ban_giao', 'bg_truoc_');
+        $newSau   = $this->uploadMultipleFiles($_FILES['anh_sau'] ?? null, 'ban_giao', 'bg_sau_');
+
+        $finalTruoc = $this->mergeImages($current['truoc'], $removeTruoc, $newTruoc);
+        $finalSau   = $this->mergeImages($current['sau'], $removeSau, $newSau);
+
+        $this->model->updateBienBanImages(
+            $id,
+            BanGiaoModel::encodeImages($finalTruoc),
+            BanGiaoModel::encodeImages($finalSau),
+            $finalTruoc[0] ?? null
+        );
+
+        header('Location: index.php?controller=bangiao&action=xemBienBan&id=' . $id . '&msg=photos_updated');
+        exit;
     }
 
     /** Người dùng (không phải quản trị) chỉ được mở bản ghi của chính mình: nguoi_thue gắn với tài khoản đang đăng nhập. */
@@ -198,6 +275,7 @@ class BanGiaoController
         }
 
         $danhSachTaiSan = json_decode($bb['danh_sach_tai_san'] ?? '[]', true) ?: [];
+        $hinhAnh = BanGiaoModel::getBienBanImages($bb);
         require 'frontend/views/BanGiao/in_bien_ban.php';
     }
 
@@ -324,6 +402,9 @@ class BanGiaoController
         }
 
         $donGia = $this->model->getDonGia();
+        $bbNhanPhong = $this->model->getBienBanNhanPhongByHopDong((int)$yc['hop_dong_id']);
+        $nhanPhongImages = $bbNhanPhong ? BanGiaoModel::getBienBanImages($bbNhanPhong) : ['truoc' => [], 'sau' => []];
+        $traPhongImages = BanGiaoModel::getTraPhongImages($yc);
         $error = '';
 
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -353,69 +434,56 @@ class BanGiaoController
             $tongKhauTru    = $tienDien + $tienNuoc + $chiPhiHuHong + $phiVeSinh + $chiPhiKhac;
             $tienHoanLai    = max(0, $tienCocGoc - $tongKhauTru);
 
-            // Ảnh trả phòng nếu có
-            $anhTraPhong = null;
+            // Hình ảnh bàn giao trả phòng trước & sau
+            $removeTruoc = is_array($_POST['remove_anh_truoc'] ?? null) ? $_POST['remove_anh_truoc'] : [];
+            $removeSau   = is_array($_POST['remove_anh_sau'] ?? null) ? $_POST['remove_anh_sau'] : [];
+
+            $newTruoc = $this->uploadMultipleFiles($_FILES['anh_truoc'] ?? null, 'tra_phong', 'tp_truoc_');
             if (!empty($_FILES['anh_tra_phong'])) {
-                $anhTraPhong = $this->uploadFile($_FILES['anh_tra_phong'], 'tra_phong', 'tp_');
+                $newTruoc = array_merge($newTruoc, $this->uploadMultipleFiles($_FILES['anh_tra_phong'], 'tra_phong', 'tp_'));
             }
+            $newSau = $this->uploadMultipleFiles($_FILES['anh_sau'] ?? null, 'tra_phong', 'tp_sau_');
+
+            $finalTruoc = $this->mergeImages($traPhongImages['truoc'], $removeTruoc, $newTruoc);
+            $finalSau   = $this->mergeImages($traPhongImages['sau'], $removeSau, $newSau);
+
+            $payload = [
+                'chi_so_dien_dau'  => $chiSoDienDau,
+                'chi_so_dien_cuoi' => $chiSoDienCuoi,
+                'don_gia_dien'     => $donGiaDien,
+                'tien_dien'        => $tienDien,
+                'chi_so_nuoc_dau'  => $chiSoNuocDau,
+                'chi_so_nuoc_cuoi' => $chiSoNuocCuoi,
+                'don_gia_nuoc'     => $donGiaNuoc,
+                'tien_nuoc'        => $tienNuoc,
+                'tien_coc_goc'     => $tienCocGoc,
+                'chi_phi_hu_hong'  => $chiPhiHuHong,
+                'chi_tiet_hu_hong' => $chiTietHuHong,
+                'phi_ve_sinh'      => $phiVeSinh,
+                'chi_phi_khac'     => $chiPhiKhac,
+                'ghi_chu_khac'     => $ghiChuKhac,
+                'tien_hoan_lai'    => $tienHoanLai,
+                'anh_tra_phong'    => $finalTruoc[0] ?? null,
+                'anh_truoc'        => BanGiaoModel::encodeImages($finalTruoc),
+                'anh_sau'          => BanGiaoModel::encodeImages($finalSau),
+                'ghi_chu_ql'       => $ghiChuQl,
+                'trang_thai'       => 'dang_kiem_tra'
+            ];
 
             $actionType = $_POST['action_type'] ?? 'luu_nhap';
+            $this->model->luuQuyetToan($id, $payload);
 
             if ($actionType === 'hoan_tat') {
-                // Lưu quyết toán trước
-                $this->model->luuQuyetToan($id, [
-                    'chi_so_dien_dau'  => $chiSoDienDau,
-                    'chi_so_dien_cuoi' => $chiSoDienCuoi,
-                    'don_gia_dien'     => $donGiaDien,
-                    'tien_dien'        => $tienDien,
-                    'chi_so_nuoc_dau'  => $chiSoNuocDau,
-                    'chi_so_nuoc_cuoi' => $chiSoNuocCuoi,
-                    'don_gia_nuoc'     => $donGiaNuoc,
-                    'tien_nuoc'        => $tienNuoc,
-                    'tien_coc_goc'     => $tienCocGoc,
-                    'chi_phi_hu_hong'  => $chiPhiHuHong,
-                    'chi_tiet_hu_hong' => $chiTietHuHong,
-                    'phi_ve_sinh'      => $phiVeSinh,
-                    'chi_phi_khac'     => $chiPhiKhac,
-                    'ghi_chu_khac'     => $ghiChuKhac,
-                    'tien_hoan_lai'    => $tienHoanLai,
-                    'anh_tra_phong'    => $anhTraPhong,
-                    'ghi_chu_ql'       => $ghiChuQl,
-                    'trang_thai'       => 'dang_kiem_tra'
-                ]);
-
                 // Hoàn tất thanh lý & giải phóng phòng
                 $adminId = (int)($_SESSION['user_id'] ?? 0);
                 $this->model->hoanTatThanhLy($id, $adminId);
 
                 header('Location: index.php?controller=bangiao&action=inBienBanTraPhong&id=' . $id . '&msg=settled');
                 exit;
-            } else {
-                // Lưu bản nháp đang kiểm tra
-                $this->model->luuQuyetToan($id, [
-                    'chi_so_dien_dau'  => $chiSoDienDau,
-                    'chi_so_dien_cuoi' => $chiSoDienCuoi,
-                    'don_gia_dien'     => $donGiaDien,
-                    'tien_dien'        => $tienDien,
-                    'chi_so_nuoc_dau'  => $chiSoNuocDau,
-                    'chi_so_nuoc_cuoi' => $chiSoNuocCuoi,
-                    'don_gia_nuoc'     => $donGiaNuoc,
-                    'tien_nuoc'        => $tienNuoc,
-                    'tien_coc_goc'     => $tienCocGoc,
-                    'chi_phi_hu_hong'  => $chiPhiHuHong,
-                    'chi_tiet_hu_hong' => $chiTietHuHong,
-                    'phi_ve_sinh'      => $phiVeSinh,
-                    'chi_phi_khac'     => $chiPhiKhac,
-                    'ghi_chu_khac'     => $ghiChuKhac,
-                    'tien_hoan_lai'    => $tienHoanLai,
-                    'anh_tra_phong'    => $anhTraPhong,
-                    'ghi_chu_ql'       => $ghiChuQl,
-                    'trang_thai'       => 'dang_kiem_tra'
-                ]);
-
-                header('Location: index.php?controller=bangiao&action=kiemTraTraPhong&id=' . $id . '&msg=saved');
-                exit;
             }
+
+            header('Location: index.php?controller=bangiao&action=kiemTraTraPhong&id=' . $id . '&msg=saved');
+            exit;
         }
 
         $title = 'Kiểm tra & Quyết toán trả phòng #' . $yc['id'];
@@ -437,6 +505,9 @@ class BanGiaoController
             die('Bạn không có quyền xem phiếu này.');
         }
 
+        $traPhongImages = BanGiaoModel::getTraPhongImages($yc);
+        $bbNhanPhong = $this->model->getBienBanNhanPhongByHopDong((int)$yc['hop_dong_id']);
+        $nhanPhongImages = $bbNhanPhong ? BanGiaoModel::getBienBanImages($bbNhanPhong) : ['truoc' => [], 'sau' => []];
         require 'frontend/views/BanGiao/in_phieu_tra_phong.php';
     }
 }

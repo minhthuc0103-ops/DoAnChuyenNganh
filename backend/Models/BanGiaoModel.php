@@ -26,6 +26,8 @@ class BanGiaoModel
               `chi_so_nuoc` INT NOT NULL DEFAULT 0,
               `danh_sach_tai_san` TEXT DEFAULT NULL,
               `anh_ban_giao` TEXT DEFAULT NULL,
+              `anh_truoc` TEXT DEFAULT NULL,
+              `anh_sau` TEXT DEFAULT NULL,
               `ghi_chu` TEXT DEFAULT NULL,
               `trang_thai` ENUM('cho_xac_nhan','da_xac_nhan') DEFAULT 'da_xac_nhan',
               `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -65,6 +67,8 @@ class BanGiaoModel
               `ghi_chu_khac` TEXT DEFAULT NULL,
               `tien_hoan_lai` DECIMAL(12,2) DEFAULT 0,
               `anh_tra_phong` TEXT DEFAULT NULL,
+              `anh_truoc` TEXT DEFAULT NULL,
+              `anh_sau` TEXT DEFAULT NULL,
               `ngay_thanh_ly` DATE DEFAULT NULL,
               `nguoi_thanh_ly_id` INT DEFAULT NULL,
               `ghi_chu_ql` TEXT DEFAULT NULL,
@@ -76,6 +80,75 @@ class BanGiaoModel
               INDEX `idx_yctp_trang_thai` (`trang_thai`)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         ");
+
+        $this->ensureColumns('bien_ban_ban_giao', [
+            'anh_truoc' => 'TEXT DEFAULT NULL AFTER `anh_ban_giao`',
+            'anh_sau'   => 'TEXT DEFAULT NULL AFTER `anh_truoc`',
+        ]);
+
+        $this->ensureColumns('yeu_cau_tra_phong', [
+            'anh_truoc' => 'TEXT DEFAULT NULL AFTER `anh_tra_phong`',
+            'anh_sau'   => 'TEXT DEFAULT NULL AFTER `anh_truoc`',
+        ]);
+    }
+
+    private function ensureColumns(string $table, array $columns): void
+    {
+        try {
+            $existing = $this->db->query("SHOW COLUMNS FROM `{$table}`")->fetchAll(PDO::FETCH_COLUMN);
+            foreach ($columns as $col => $def) {
+                if (!in_array($col, $existing, true)) {
+                    $this->db->exec("ALTER TABLE `{$table}` ADD COLUMN `{$col}` {$def}");
+                }
+            }
+        } catch (\Throwable $e) {
+            // Bỏ qua nếu không đủ quyền hoặc đã tồn tại
+        }
+    }
+
+    /** Giải mã danh sách đường dẫn ảnh (hỗ trợ cả JSON array và chuỗi đơn legacy). */
+    public static function parseImages(?string $raw): array
+    {
+        if ($raw === null) return [];
+        $raw = trim($raw);
+        if ($raw === '') return [];
+        if ($raw[0] === '[') {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded)) {
+                return array_values(array_filter(array_map('strval', $decoded), fn($p) => trim($p) !== ''));
+            }
+        }
+        return [$raw];
+    }
+
+    /** Mã hóa danh sách đường dẫn ảnh sang JSON (trả về null nếu rỗng). */
+    public static function encodeImages(array $paths): ?string
+    {
+        $clean = array_values(array_unique(array_filter(array_map('strval', $paths), fn($p) => trim($p) !== '')));
+        if (empty($clean)) return null;
+        return json_encode($clean, JSON_UNESCAPED_UNICODE);
+    }
+
+    /** Lấy cặp ảnh trước / sau của biên bản bàn giao (tương thích dữ liệu cũ anh_ban_giao). */
+    public static function getBienBanImages(array $bb): array
+    {
+        $truoc = self::parseImages($bb['anh_truoc'] ?? null);
+        $sau   = self::parseImages($bb['anh_sau'] ?? null);
+        if (empty($truoc) && !empty($bb['anh_ban_giao'])) {
+            $truoc = self::parseImages($bb['anh_ban_giao']);
+        }
+        return ['truoc' => $truoc, 'sau' => $sau];
+    }
+
+    /** Lấy cặp ảnh trước / sau của yêu cầu trả phòng (tương thích dữ liệu cũ anh_tra_phong). */
+    public static function getTraPhongImages(array $yc): array
+    {
+        $truoc = self::parseImages($yc['anh_truoc'] ?? null);
+        $sau   = self::parseImages($yc['anh_sau'] ?? null);
+        if (empty($truoc) && !empty($yc['anh_tra_phong'])) {
+            $truoc = self::parseImages($yc['anh_tra_phong']);
+        }
+        return ['truoc' => $truoc, 'sau' => $sau];
     }
 
     public function getDonGia(): array
@@ -171,8 +244,8 @@ class BanGiaoModel
             INSERT INTO bien_ban_ban_giao (
                 ma_bien_ban, hop_dong_id, phong_id, nguoi_thue_id, loai,
                 ngay_lap, nguoi_lap_id, chi_so_dien, chi_so_nuoc,
-                danh_sach_tai_san, anh_ban_giao, ghi_chu, trang_thai
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                danh_sach_tai_san, anh_ban_giao, anh_truoc, anh_sau, ghi_chu, trang_thai
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ");
         $stmt->execute([
             $ma,
@@ -186,10 +259,36 @@ class BanGiaoModel
             (int)($data['chi_so_nuoc'] ?? 0),
             $data['danh_sach_tai_san'] ?? '[]',
             $data['anh_ban_giao'] ?? null,
+            $data['anh_truoc'] ?? null,
+            $data['anh_sau'] ?? null,
             $data['ghi_chu'] ?? '',
             'da_xac_nhan'
         ]);
         return (int)$this->db->lastInsertId();
+    }
+
+    public function updateBienBanImages(int $id, ?string $anhTruoc, ?string $anhSau, ?string $anhBanGiao = null): bool
+    {
+        $stmt = $this->db->prepare("
+            UPDATE bien_ban_ban_giao
+            SET anh_truoc = ?, anh_sau = ?, anh_ban_giao = ?
+            WHERE id = ?
+        ");
+        return $stmt->execute([$anhTruoc, $anhSau, $anhBanGiao, $id]);
+    }
+
+    public function getBienBanNhanPhongByHopDong(int $hopDongId): ?array
+    {
+        $stmt = $this->db->prepare("
+            SELECT *
+            FROM bien_ban_ban_giao
+            WHERE hop_dong_id = ? AND loai = 'nhan_phong'
+            ORDER BY ngay_lap DESC, id DESC
+            LIMIT 1
+        ");
+        $stmt->execute([$hopDongId]);
+        $res = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $res ?: null;
     }
 
     public function deleteBienBan(int $id): bool
@@ -355,7 +454,9 @@ class BanGiaoModel
                 chi_phi_khac = ?,
                 ghi_chu_khac = ?,
                 tien_hoan_lai = ?,
-                anh_tra_phong = COALESCE(?, anh_tra_phong),
+                anh_tra_phong = ?,
+                anh_truoc = ?,
+                anh_sau = ?,
                 ghi_chu_ql = ?,
                 trang_thai = ?
             WHERE id = ?
@@ -377,6 +478,8 @@ class BanGiaoModel
             $d['ghi_chu_khac'] ?? '',
             (float)$d['tien_hoan_lai'],
             $d['anh_tra_phong'] ?? null,
+            $d['anh_truoc'] ?? null,
+            $d['anh_sau'] ?? null,
             $d['ghi_chu_ql'] ?? '',
             $d['trang_thai'] ?? 'dang_kiem_tra',
             $id
@@ -413,12 +516,17 @@ class BanGiaoModel
                 'tien_hoan_lai'     => $yc['tien_hoan_lai'],
             ], JSON_UNESCAPED_UNICODE);
 
+            $tpImgs = self::getTraPhongImages($yc);
+            $anhTruocJson = self::encodeImages($tpImgs['truoc']);
+            $anhSauJson   = self::encodeImages($tpImgs['sau']);
+            $anhBgFallback = $tpImgs['truoc'][0] ?? ($yc['anh_tra_phong'] ?? null);
+
             $this->db->prepare("
                 INSERT INTO bien_ban_ban_giao (
                     ma_bien_ban, hop_dong_id, phong_id, nguoi_thue_id, loai,
                     ngay_lap, nguoi_lap_id, chi_so_dien, chi_so_nuoc,
-                    danh_sach_tai_san, anh_ban_giao, ghi_chu, trang_thai
-                ) VALUES (?, ?, ?, ?, 'tra_phong', CURDATE(), ?, ?, ?, ?, ?, ?, 'da_xoc_nhan')
+                    danh_sach_tai_san, anh_ban_giao, anh_truoc, anh_sau, ghi_chu, trang_thai
+                ) VALUES (?, ?, ?, ?, 'tra_phong', CURDATE(), ?, ?, ?, ?, ?, ?, ?, ?, 'da_xac_nhan')
             ")->execute([
                 $maBB,
                 $yc['hop_dong_id'],
@@ -428,7 +536,9 @@ class BanGiaoModel
                 $yc['chi_so_dien_cuoi'],
                 $yc['chi_so_nuoc_cuoi'],
                 $danhSachTaiSan,
-                $yc['anh_tra_phong'],
+                $anhBgFallback,
+                $anhTruocJson,
+                $anhSauJson,
                 'Thanh lý trả phòng theo yêu cầu #' . $yc['id'] . '. Tiền hoàn lại: ' . number_format($yc['tien_hoan_lai']) . 'đ'
             ]);
 

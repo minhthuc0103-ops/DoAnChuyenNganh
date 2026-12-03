@@ -191,6 +191,48 @@
   </p>
   <?php endif; ?>
 
+  <?php
+    $traPhongImages = $traPhongImages ?? BanGiaoModel::getTraPhongImages($yc);
+    $tpTruocPrint = array_values(array_filter($traPhongImages['truoc'] ?? [], fn($p) => is_string($p) && file_exists($p)));
+    $tpSauPrint   = array_values(array_filter($traPhongImages['sau'] ?? [], fn($p) => is_string($p) && file_exists($p)));
+    if (!empty($tpTruocPrint) || !empty($tpSauPrint)):
+      $secNum = !empty($yc['so_tai_khoan']) ? '4' : '3';
+  ?>
+  <p style="margin: 10px 0 6px 0;">
+    <strong><?= $secNum ?>. Hình ảnh bàn giao phòng trước & sau khi trả phòng:</strong>
+  </p>
+  <table class="data-table" style="margin-top:6px;">
+    <thead>
+      <tr>
+        <th style="width:50%;">Ảnh trước bàn giao trả phòng</th>
+        <th style="width:50%;">Ảnh sau bàn giao trả phòng</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td style="vertical-align:top;text-align:center;">
+          <?php if (!empty($tpTruocPrint)): ?>
+            <?php foreach ($tpTruocPrint as $imgPath): ?>
+              <img src="<?= htmlspecialchars($imgPath) ?>" alt="Ảnh trước" style="max-width:46%;max-height:140px;object-fit:cover;margin:4px;border:1px solid #ccc;"/>
+            <?php endforeach; ?>
+          <?php else: ?>
+            <i>Không có ảnh</i>
+          <?php endif; ?>
+        </td>
+        <td style="vertical-align:top;text-align:center;">
+          <?php if (!empty($tpSauPrint)): ?>
+            <?php foreach ($tpSauPrint as $imgPath): ?>
+              <img src="<?= htmlspecialchars($imgPath) ?>" alt="Ảnh sau" style="max-width:46%;max-height:140px;object-fit:cover;margin:4px;border:1px solid #ccc;"/>
+            <?php endforeach; ?>
+          <?php else: ?>
+            <i>Không có ảnh</i>
+          <?php endif; ?>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <?php endif; ?>
+
   <p>Hai bên xác nhận đã bàn giao lại đầy đủ chìa khóa phòng, kiểm tra thiết bị nguyên vẹn và thống nhất thanh lý hợp đồng. Kể từ thời điểm ký biên bản này, hợp đồng thuê phòng chính thức chấm dứt hiệu lực.</p>
 
   <table class="sig-table">

@@ -5,6 +5,11 @@ require_once 'frontend/views/Layouts/header.php';
 $tienCocGoc = (float)($yc['tien_coc_goc'] > 0 ? $yc['tien_coc_goc'] : $yc['tien_coc']);
 $giaDien = (float)($yc['don_gia_dien'] > 0 ? $yc['don_gia_dien'] : $donGia['gia_dien']);
 $giaNuoc = (float)($yc['don_gia_nuoc'] > 0 ? $yc['don_gia_nuoc'] : $donGia['gia_nuoc']);
+$traPhongImages = $traPhongImages ?? BanGiaoModel::getTraPhongImages($yc);
+$anhTruocList = array_values(array_filter($traPhongImages['truoc'] ?? [], fn($p) => is_string($p) && file_exists($p)));
+$anhSauList   = array_values(array_filter($traPhongImages['sau'] ?? [], fn($p) => is_string($p) && file_exists($p)));
+$npTruoc = array_values(array_filter($nhanPhongImages['truoc'] ?? [], fn($p) => is_string($p) && file_exists($p)));
+$npSau   = array_values(array_filter($nhanPhongImages['sau'] ?? [], fn($p) => is_string($p) && file_exists($p)));
 ?>
 
 <div class="page-header">
@@ -128,15 +133,77 @@ $giaNuoc = (float)($yc['don_gia_nuoc'] > 0 ? $yc['don_gia_nuoc'] : $donGia['gia_
           </div>
         </div>
 
-        <!-- 4. ẢNH TRẢ PHÒNG & GHI CHÚ -->
-        <div class="form-group">
-          <label class="form-label">📷 Chụp / Tải ảnh hiện trạng khi trả phòng</label>
-          <input type="file" name="anh_tra_phong" class="form-control" accept="image/*"/>
-          <?php if (!empty($yc['anh_tra_phong']) && file_exists($yc['anh_tra_phong'])): ?>
-          <div style="margin-top:8px;">
-            <img src="<?= htmlspecialchars($yc['anh_tra_phong']) ?>" alt="Ảnh trả phòng" style="max-height:120px;border-radius:8px;"/>
+        <!-- 4. HÌNH ẢNH BÀN GIAO PHÒNG TRƯỚC & SAU -->
+        <div style="background:var(--bg3);border-radius:10px;padding:16px;margin-bottom:16px;border:1px solid var(--border);">
+          <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:10px;">
+            📷 Hình ảnh bàn giao phòng trước & sau khi trả phòng
+          </div>
+
+          <?php if (!empty($npTruoc) || !empty($npSau)): ?>
+          <div style="background:rgba(79,142,247,.06);border:1px solid rgba(79,142,247,.2);border-radius:8px;padding:10px 12px;margin-bottom:12px;">
+            <div style="font-size:11px;font-weight:700;color:var(--accent);margin-bottom:8px;">
+              📥 Đối chiếu ảnh lúc nhận phòng (<?= htmlspecialchars($bbNhanPhong['ma_bien_ban'] ?? '') ?>)
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:10px;">
+              <?php foreach ($npTruoc as $imgPath): ?>
+              <div style="text-align:center;">
+                <img src="<?= htmlspecialchars($imgPath) ?>" onclick="zoomImage(this.src)"
+                     style="width:82px;height:62px;object-fit:cover;border-radius:6px;border:1px solid var(--border);cursor:pointer;display:block;"/>
+                <span style="font-size:10px;color:var(--text3);">Trước nhận</span>
+              </div>
+              <?php endforeach; ?>
+              <?php foreach ($npSau as $imgPath): ?>
+              <div style="text-align:center;">
+                <img src="<?= htmlspecialchars($imgPath) ?>" onclick="zoomImage(this.src)"
+                     style="width:82px;height:62px;object-fit:cover;border-radius:6px;border:1px solid var(--border);cursor:pointer;display:block;"/>
+                <span style="font-size:10px;color:var(--text3);">Sau nhận</span>
+              </div>
+              <?php endforeach; ?>
+            </div>
           </div>
           <?php endif; ?>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+            <div style="border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--bg2);">
+              <label class="form-label" style="font-size:12px;color:var(--red);font-weight:700;">
+                📷 Ảnh TRƯỚC bàn giao (lúc kiểm tra trả phòng)
+              </label>
+              <input type="file" name="anh_truoc[]" class="form-control" accept="image/*" multiple
+                     onchange="previewMultiple(this, 'previewTpTruoc')"/>
+              <div id="previewTpTruoc" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"></div>
+              <?php if (!empty($anhTruocList)): ?>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;">
+                <?php foreach ($anhTruocList as $imgPath): ?>
+                <label style="display:flex;flex-direction:column;align-items:center;gap:4px;font-size:10px;color:var(--red);cursor:pointer;">
+                  <img src="<?= htmlspecialchars($imgPath) ?>" alt="Ảnh trước" onclick="event.preventDefault();zoomImage(this.src)"
+                       style="width:74px;height:58px;object-fit:cover;border-radius:6px;border:1px solid var(--border);cursor:pointer;"/>
+                  <span><input type="checkbox" name="remove_anh_truoc[]" value="<?= htmlspecialchars($imgPath) ?>"/> Xóa</span>
+                </label>
+                <?php endforeach; ?>
+              </div>
+              <?php endif; ?>
+            </div>
+
+            <div style="border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--bg2);">
+              <label class="form-label" style="font-size:12px;color:var(--green);font-weight:700;">
+                📸 Ảnh SAU bàn giao (sau dọn dẹp / hoàn tất)
+              </label>
+              <input type="file" name="anh_sau[]" class="form-control" accept="image/*" multiple
+                     onchange="previewMultiple(this, 'previewTpSau')"/>
+              <div id="previewTpSau" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"></div>
+              <?php if (!empty($anhSauList)): ?>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;">
+                <?php foreach ($anhSauList as $imgPath): ?>
+                <label style="display:flex;flex-direction:column;align-items:center;gap:4px;font-size:10px;color:var(--red);cursor:pointer;">
+                  <img src="<?= htmlspecialchars($imgPath) ?>" alt="Ảnh sau" onclick="event.preventDefault();zoomImage(this.src)"
+                       style="width:74px;height:58px;object-fit:cover;border-radius:6px;border:1px solid var(--border);cursor:pointer;"/>
+                  <span><input type="checkbox" name="remove_anh_sau[]" value="<?= htmlspecialchars($imgPath) ?>"/> Xóa</span>
+                </label>
+                <?php endforeach; ?>
+              </div>
+              <?php endif; ?>
+            </div>
+          </div>
         </div>
 
         <div class="form-group" style="margin-bottom:20px;">
@@ -276,4 +343,5 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 </script>
 
+<?php require_once 'frontend/views/BanGiao/_image_lightbox.php'; ?>
 <?php require_once 'frontend/views/Layouts/footer.php'; ?>

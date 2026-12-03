@@ -165,6 +165,46 @@
   <p style="margin: 4px 0 15px 20px;"><?= nl2br(htmlspecialchars($bb['ghi_chu'])) ?></p>
   <?php endif; ?>
 
+  <?php
+    $hinhAnh = $hinhAnh ?? BanGiaoModel::getBienBanImages($bb);
+    $anhTruocPrint = array_values(array_filter($hinhAnh['truoc'] ?? [], fn($p) => is_string($p) && file_exists($p)));
+    $anhSauPrint   = array_values(array_filter($hinhAnh['sau'] ?? [], fn($p) => is_string($p) && file_exists($p)));
+    if (!empty($anhTruocPrint) || !empty($anhSauPrint)):
+      $secNum = !empty($bb['ghi_chu']) ? '4' : '3';
+  ?>
+  <div class="section-title"><?= $secNum ?>. Hình ảnh hiện trạng bàn giao phòng (Trước & Sau):</div>
+  <table class="data-table" style="margin-top:8px;">
+    <thead>
+      <tr>
+        <th style="width:50%;">Ảnh trước bàn giao</th>
+        <th style="width:50%;">Ảnh sau bàn giao</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td style="vertical-align:top;text-align:center;">
+          <?php if (!empty($anhTruocPrint)): ?>
+            <?php foreach ($anhTruocPrint as $imgPath): ?>
+              <img src="<?= htmlspecialchars($imgPath) ?>" alt="Ảnh trước" style="max-width:46%;max-height:150px;object-fit:cover;margin:4px;border:1px solid #ccc;"/>
+            <?php endforeach; ?>
+          <?php else: ?>
+            <i>Không có ảnh</i>
+          <?php endif; ?>
+        </td>
+        <td style="vertical-align:top;text-align:center;">
+          <?php if (!empty($anhSauPrint)): ?>
+            <?php foreach ($anhSauPrint as $imgPath): ?>
+              <img src="<?= htmlspecialchars($imgPath) ?>" alt="Ảnh sau" style="max-width:46%;max-height:150px;object-fit:cover;margin:4px;border:1px solid #ccc;"/>
+            <?php endforeach; ?>
+          <?php else: ?>
+            <i>Không có ảnh</i>
+          <?php endif; ?>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <?php endif; ?>
+
   <p>Biên bản được lập thành 02 bản có giá trị pháp lý như nhau, mỗi bên giữ 01 bản để làm căn cứ theo dõi và bàn giao trả phòng khi thanh lý hợp đồng.</p>
 
   <table class="sig-table">

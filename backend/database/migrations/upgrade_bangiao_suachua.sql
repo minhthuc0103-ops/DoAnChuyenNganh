@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS `bien_ban_ban_giao` (
   `chi_so_nuoc` INT NOT NULL DEFAULT 0,
   `danh_sach_tai_san` TEXT DEFAULT NULL,
   `anh_ban_giao` TEXT DEFAULT NULL,
+  `anh_truoc` TEXT DEFAULT NULL,
+  `anh_sau` TEXT DEFAULT NULL,
   `ghi_chu` TEXT DEFAULT NULL,
   `trang_thai` ENUM('cho_xac_nhan','da_xac_nhan') DEFAULT 'da_xac_nhan',
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -68,6 +70,8 @@ CREATE TABLE IF NOT EXISTS `yeu_cau_tra_phong` (
   `ghi_chu_khac` TEXT DEFAULT NULL,
   `tien_hoan_lai` DECIMAL(12,2) DEFAULT 0,
   `anh_tra_phong` TEXT DEFAULT NULL,
+  `anh_truoc` TEXT DEFAULT NULL,
+  `anh_sau` TEXT DEFAULT NULL,
   `ngay_thanh_ly` DATE DEFAULT NULL,
   `nguoi_thanh_ly_id` INT DEFAULT NULL,
   `ghi_chu_ql` TEXT DEFAULT NULL,
@@ -78,3 +82,12 @@ CREATE TABLE IF NOT EXISTS `yeu_cau_tra_phong` (
   INDEX `idx_yctp_user` (`user_id`),
   INDEX `idx_yctp_trang_thai` (`trang_thai`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Bổ sung cột ảnh trước / sau cho hệ thống đã cài sẵn bảng cũ
+ALTER TABLE `bien_ban_ban_giao`
+  ADD COLUMN IF NOT EXISTS `anh_truoc` TEXT DEFAULT NULL AFTER `anh_ban_giao`,
+  ADD COLUMN IF NOT EXISTS `anh_sau` TEXT DEFAULT NULL AFTER `anh_truoc`;
+
+ALTER TABLE `yeu_cau_tra_phong`
+  ADD COLUMN IF NOT EXISTS `anh_truoc` TEXT DEFAULT NULL AFTER `anh_tra_phong`,
+  ADD COLUMN IF NOT EXISTS `anh_sau` TEXT DEFAULT NULL AFTER `anh_truoc`;

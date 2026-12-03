@@ -150,6 +150,25 @@ $statusMap = [
               (<?= htmlspecialchars($yc['ten_chu_tk']) ?>)
             </div>
             <?php endif; ?>
+            <?php
+              $ycImgs = BanGiaoModel::getTraPhongImages($yc);
+              $ycTruoc = array_values(array_filter($ycImgs['truoc'], fn($p) => file_exists($p)));
+              $ycSau   = array_values(array_filter($ycImgs['sau'], fn($p) => file_exists($p)));
+              if (!empty($ycTruoc) || !empty($ycSau)):
+            ?>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+              <?php if (!empty($ycTruoc)): ?>
+                <img src="<?= htmlspecialchars($ycTruoc[0]) ?>" alt="Trước" title="Ảnh trước trả phòng (<?= count($ycTruoc) ?> ảnh)"
+                     onclick="zoomImage(this.src)"
+                     style="width:36px;height:28px;object-fit:cover;border-radius:4px;border:1.5px solid var(--red);cursor:pointer;"/>
+              <?php endif; ?>
+              <?php if (!empty($ycSau)): ?>
+                <img src="<?= htmlspecialchars($ycSau[0]) ?>" alt="Sau" title="Ảnh sau trả phòng (<?= count($ycSau) ?> ảnh)"
+                     onclick="zoomImage(this.src)"
+                     style="width:36px;height:28px;object-fit:cover;border-radius:4px;border:1.5px solid var(--green);cursor:pointer;"/>
+              <?php endif; ?>
+            </div>
+            <?php endif; ?>
           </td>
           <td style="padding:14px;">
             <div style="font-weight:700;color:var(--amber);">
@@ -209,12 +228,16 @@ $statusMap = [
           <th style="padding:12px 14px;">Ngày lập</th>
           <th style="padding:12px 14px;">Chỉ số điện / nước</th>
           <th style="padding:12px 14px;">Tài sản bàn giao</th>
+          <th style="padding:12px 14px;">Ảnh Trước / Sau</th>
           <th style="padding:12px 14px;text-align:right;">Thao tác</th>
         </tr>
       </thead>
       <tbody>
         <?php foreach ($bienBanList as $bb):
           $tsList = json_decode($bb['danh_sach_tai_san'] ?? '[]', true) ?: [];
+          $bbImgs = BanGiaoModel::getBienBanImages($bb);
+          $bbTruoc = array_values(array_filter($bbImgs['truoc'], fn($p) => file_exists($p)));
+          $bbSau   = array_values(array_filter($bbImgs['sau'], fn($p) => file_exists($p)));
         ?>
         <tr style="border-bottom:1px solid var(--border);">
           <td style="padding:14px;">
@@ -249,6 +272,30 @@ $statusMap = [
               ?>
             </div>
           </td>
+          <td style="padding:14px;">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <?php if (!empty($bbTruoc)): ?>
+                <div style="text-align:center;">
+                  <img src="<?= htmlspecialchars($bbTruoc[0]) ?>" alt="Trước" title="Ảnh trước (<?= count($bbTruoc) ?> ảnh)"
+                       onclick="zoomImage(this.src)"
+                       style="width:42px;height:32px;object-fit:cover;border-radius:5px;border:1.5px solid var(--red);cursor:pointer;display:block;"/>
+                  <span style="font-size:9px;color:var(--red);font-weight:700;">Trước (<?= count($bbTruoc) ?>)</span>
+                </div>
+              <?php else: ?>
+                <span style="font-size:10px;color:var(--text3);">—</span>
+              <?php endif; ?>
+              <?php if (!empty($bbSau)): ?>
+                <div style="text-align:center;">
+                  <img src="<?= htmlspecialchars($bbSau[0]) ?>" alt="Sau" title="Ảnh sau (<?= count($bbSau) ?> ảnh)"
+                       onclick="zoomImage(this.src)"
+                       style="width:42px;height:32px;object-fit:cover;border-radius:5px;border:1.5px solid var(--green);cursor:pointer;display:block;"/>
+                  <span style="font-size:9px;color:var(--green);font-weight:700;">Sau (<?= count($bbSau) ?>)</span>
+                </div>
+              <?php else: ?>
+                <span style="font-size:10px;color:var(--text3);">—</span>
+              <?php endif; ?>
+            </div>
+          </td>
           <td style="padding:14px;text-align:right;white-space:nowrap;">
             <a href="index.php?controller=bangiao&action=xemBienBan&id=<?=$bb['id']?>"
                class="btn btn-outline" style="font-size:12px;padding:5px 10px;">
@@ -273,4 +320,5 @@ $statusMap = [
 
 <?php endif; ?>
 
+<?php require_once 'frontend/views/BanGiao/_image_lightbox.php'; ?>
 <?php require_once 'frontend/views/Layouts/footer.php'; ?>

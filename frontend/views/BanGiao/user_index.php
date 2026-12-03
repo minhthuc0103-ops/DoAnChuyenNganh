@@ -167,6 +167,37 @@ $statusMap = [
           </div>
 
           <!-- Kết quả quyết toán nếu đã xong -->
+          <?php
+            $ycImgs = BanGiaoModel::getTraPhongImages($yc);
+            $ycTruoc = array_values(array_filter($ycImgs['truoc'], fn($p) => file_exists($p)));
+            $ycSau   = array_values(array_filter($ycImgs['sau'], fn($p) => file_exists($p)));
+            if (!empty($ycTruoc) || !empty($ycSau)):
+          ?>
+          <div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+            <?php if (!empty($ycTruoc)): ?>
+            <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--bg3);padding:6px 8px;">
+              <div style="font-size:10px;font-weight:700;color:var(--red);margin-bottom:4px;">📷 Ảnh trước trả phòng (<?= count($ycTruoc) ?>)</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <?php foreach ($ycTruoc as $imgPath): ?>
+                <img src="<?= htmlspecialchars($imgPath) ?>" onclick="zoomImage(this.src)"
+                     style="width:74px;height:56px;object-fit:cover;border-radius:6px;cursor:pointer;display:block;"/>
+                <?php endforeach; ?>
+              </div>
+            </div>
+            <?php endif; ?>
+            <?php if (!empty($ycSau)): ?>
+            <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--bg3);padding:6px 8px;">
+              <div style="font-size:10px;font-weight:700;color:var(--green);margin-bottom:4px;">📸 Ảnh sau trả phòng (<?= count($ycSau) ?>)</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <?php foreach ($ycSau as $imgPath): ?>
+                <img src="<?= htmlspecialchars($imgPath) ?>" onclick="zoomImage(this.src)"
+                     style="width:74px;height:56px;object-fit:cover;border-radius:6px;cursor:pointer;display:block;"/>
+                <?php endforeach; ?>
+              </div>
+            </div>
+            <?php endif; ?>
+          </div>
+          <?php endif; ?>
           <?php if ($yc['trang_thai'] === 'da_thanh_ly'): ?>
           <div style="background:rgba(34,201,147,.08);border:1px solid rgba(34,201,147,.25);border-radius:8px;padding:12px 14px;margin-bottom:10px;">
             <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px;">
@@ -229,7 +260,11 @@ $statusMap = [
       </div>
       <?php else: ?>
       <div style="display:flex;flex-direction:column;">
-        <?php foreach ($bienBanList as $bb): ?>
+        <?php foreach ($bienBanList as $bb):
+          $bbImgs = BanGiaoModel::getBienBanImages($bb);
+          $bbTruoc = array_values(array_filter($bbImgs['truoc'], fn($p) => file_exists($p)));
+          $bbSau   = array_values(array_filter($bbImgs['sau'], fn($p) => file_exists($p)));
+        ?>
         <div style="padding:14px 18px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
           <div>
             <div style="font-weight:700;color:var(--text);font-size:14px;">
@@ -240,6 +275,18 @@ $statusMap = [
               Ngày lập: <?= date('d/m/Y', strtotime($bb['ngay_lap'])) ?> ·
               Điện: <?= number_format($bb['chi_so_dien']) ?> kWh · Nước: <?= number_format($bb['chi_so_nuoc']) ?> m³
             </div>
+            <?php if (!empty($bbTruoc) || !empty($bbSau)): ?>
+            <div style="display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap;">
+              <?php foreach ($bbTruoc as $imgPath): ?>
+              <img src="<?= htmlspecialchars($imgPath) ?>" title="Ảnh trước bàn giao" onclick="zoomImage(this.src)"
+                   style="width:48px;height:36px;object-fit:cover;border-radius:5px;border:1.5px solid var(--red);cursor:pointer;"/>
+              <?php endforeach; ?>
+              <?php foreach ($bbSau as $imgPath): ?>
+              <img src="<?= htmlspecialchars($imgPath) ?>" title="Ảnh sau bàn giao" onclick="zoomImage(this.src)"
+                   style="width:48px;height:36px;object-fit:cover;border-radius:5px;border:1.5px solid var(--green);cursor:pointer;"/>
+              <?php endforeach; ?>
+            </div>
+            <?php endif; ?>
           </div>
           <div style="display:flex;gap:8px;">
             <a href="index.php?controller=bangiao&action=xemBienBan&id=<?=$bb['id']?>"
@@ -261,4 +308,5 @@ $statusMap = [
 
 </div>
 
+<?php require_once 'frontend/views/BanGiao/_image_lightbox.php'; ?>
 <?php require_once 'frontend/views/Layouts/footer.php'; ?>

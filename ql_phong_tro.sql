@@ -131,6 +131,8 @@ CREATE TABLE `bien_ban_ban_giao` (
   `chi_so_nuoc` int(11) NOT NULL DEFAULT 0,
   `danh_sach_tai_san` text DEFAULT NULL,
   `anh_ban_giao` text DEFAULT NULL,
+  `anh_truoc` text DEFAULT NULL,
+  `anh_sau` text DEFAULT NULL,
   `ghi_chu` text DEFAULT NULL,
   `trang_thai` enum('cho_xac_nhan','da_xac_nhan') DEFAULT 'da_xac_nhan',
   `created_at` timestamp NOT NULL DEFAULT current_timestamp()
@@ -689,6 +691,8 @@ CREATE TABLE `yeu_cau_tra_phong` (
   `ghi_chu_khac` text DEFAULT NULL,
   `tien_hoan_lai` decimal(12,2) DEFAULT 0.00,
   `anh_tra_phong` text DEFAULT NULL,
+  `anh_truoc` text DEFAULT NULL,
+  `anh_sau` text DEFAULT NULL,
   `ngay_thanh_ly` date DEFAULT NULL,
   `nguoi_thanh_ly_id` int(11) DEFAULT NULL,
   `ghi_chu_ql` text DEFAULT NULL,

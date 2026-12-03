@@ -1,6 +1,10 @@
 <?php
 $title = 'Chi tiết biên bản ' . htmlspecialchars($bb['ma_bien_ban']);
 require_once 'frontend/views/Layouts/header.php';
+$isAdmin = in_array($_SESSION['vai_tro'] ?? '', ['quan_ly', 'chu_tro'], true);
+$hinhAnh = $hinhAnh ?? BanGiaoModel::getBienBanImages($bb);
+$anhTruocList = array_values(array_filter($hinhAnh['truoc'] ?? [], fn($p) => is_string($p) && file_exists($p)));
+$anhSauList   = array_values(array_filter($hinhAnh['sau'] ?? [], fn($p) => is_string($p) && file_exists($p)));
 ?>
 
 <div class="page-header">
@@ -12,11 +16,21 @@ require_once 'frontend/views/Layouts/header.php';
     <a href="index.php?controller=bangiao&action=inBienBan&id=<?=$bb['id']?>" target="_blank" class="btn btn-primary">
       🖨 In biên bản A4
     </a>
-    <a href="index.php?controller=bangiao&action=index" class="btn btn-outline">
+    <a href="index.php?controller=bangiao&action=index<?= $isAdmin ? '&tab=ban_giao' : '' ?>" class="btn btn-outline">
       ← Danh sách
     </a>
   </div>
 </div>
+
+<?php if (!empty($_GET['msg'])): ?>
+<div class="msg-alert msg-success" style="max-width:850px;margin:0 auto 14px auto;">
+  <?php
+    if ($_GET['msg'] === 'created') echo '✓ Đã tạo biên bản bàn giao thành công.';
+    elseif ($_GET['msg'] === 'photos_updated') echo '✓ Đã cập nhật hình ảnh bàn giao trước và sau thành công.';
+    else echo '✓ Thao tác thành công.';
+  ?>
+</div>
+<?php endif; ?>
 
 <div class="card" style="max-width:850px;margin:0 auto 20px auto;">
   <div class="card-header">
@@ -88,15 +102,118 @@ require_once 'frontend/views/Layouts/header.php';
       </table>
     </div>
 
-    <!-- ẢNH BÀN GIAO -->
-    <?php if (!empty($bb['anh_ban_giao']) && file_exists($bb['anh_ban_giao'])): ?>
+    <!-- HÌNH ẢNH BÀN GIAO TRƯỚC & SAU -->
     <div style="margin-bottom:20px;">
-      <div style="font-size:14px;font-weight:700;color:var(--text);margin-bottom:10px;">📷 Ảnh hiện trạng bàn giao phòng</div>
-      <img src="<?= htmlspecialchars($bb['anh_ban_giao']) ?>"
-           alt="Ảnh bàn giao"
-           style="max-width:100%;max-height:360px;border-radius:10px;border:1px solid var(--border);object-fit:cover;"/>
+      <div style="font-size:14px;font-weight:700;color:var(--text);margin-bottom:10px;">
+        📷 Hình ảnh hiện trạng bàn giao phòng (Trước & Sau)
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
+        <!-- Ảnh trước bàn giao -->
+        <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--bg3);">
+          <div style="font-size:12px;font-weight:700;padding:8px 12px;background:rgba(239,68,68,.12);color:var(--red);display:flex;justify-content:space-between;align-items:center;">
+            <span>📷 Ảnh trước bàn giao</span>
+            <span><?= count($anhTruocList) ?> ảnh</span>
+          </div>
+          <div style="padding:12px;">
+            <?php if (!empty($anhTruocList)): ?>
+            <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;">
+              <?php foreach ($anhTruocList as $imgPath): ?>
+              <img src="<?= htmlspecialchars($imgPath) ?>"
+                   alt="Ảnh trước bàn giao"
+                   onclick="zoomImage(this.src)"
+                   style="width:100%;height:110px;object-fit:cover;border-radius:8px;border:1px solid var(--border);cursor:pointer;display:block;"/>
+              <?php endforeach; ?>
+            </div>
+            <?php else: ?>
+            <div style="padding:22px 10px;text-align:center;font-size:12px;color:var(--text3);border:1px dashed var(--border);border-radius:8px;">
+              Chưa có ảnh trước bàn giao
+            </div>
+            <?php endif; ?>
+          </div>
+        </div>
+
+        <!-- Ảnh sau bàn giao -->
+        <div style="border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--bg3);">
+          <div style="font-size:12px;font-weight:700;padding:8px 12px;background:rgba(34,197,94,.12);color:var(--green);display:flex;justify-content:space-between;align-items:center;">
+            <span>📸 Ảnh sau bàn giao</span>
+            <span><?= count($anhSauList) ?> ảnh</span>
+          </div>
+          <div style="padding:12px;">
+            <?php if (!empty($anhSauList)): ?>
+            <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;">
+              <?php foreach ($anhSauList as $imgPath): ?>
+              <img src="<?= htmlspecialchars($imgPath) ?>"
+                   alt="Ảnh sau bàn giao"
+                   onclick="zoomImage(this.src)"
+                   style="width:100%;height:110px;object-fit:cover;border-radius:8px;border:1px solid var(--border);cursor:pointer;display:block;"/>
+              <?php endforeach; ?>
+            </div>
+            <?php else: ?>
+            <div style="padding:22px 10px;text-align:center;font-size:12px;color:var(--text3);border:1px dashed var(--border);border-radius:8px;">
+              Chưa có ảnh sau bàn giao
+            </div>
+            <?php endif; ?>
+          </div>
+        </div>
+      </div>
+
+      <?php if ($isAdmin): ?>
+      <details style="margin-top:12px;background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:12px 14px;">
+        <summary style="cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);">
+          🖼 Bổ sung / Chỉnh sửa hình ảnh trước & sau bàn giao
+        </summary>
+        <form method="POST" action="index.php?controller=bangiao&action=capNhatAnhBienBan" enctype="multipart/form-data" style="margin-top:12px;">
+          <?= Csrf::field() ?>
+          <input type="hidden" name="id" value="<?= (int)$bb['id'] ?>"/>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:12px;">
+            <div>
+              <label class="form-label" style="font-size:12px;color:var(--red);font-weight:700;">Thêm ảnh TRƯỚC bàn giao</label>
+              <input type="file" name="anh_truoc[]" class="form-control" accept="image/*" multiple
+                     onchange="previewMultiple(this, 'previewEditTruoc')"/>
+              <div id="previewEditTruoc" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;"></div>
+              <?php if (!empty($anhTruocList)): ?>
+              <div style="margin-top:8px;font-size:11px;color:var(--text3);">Chọn ảnh muốn xóa (nếu có):</div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px;">
+                <?php foreach ($anhTruocList as $imgPath): ?>
+                <label style="display:flex;flex-direction:column;align-items:center;gap:4px;cursor:pointer;font-size:10px;color:var(--red);">
+                  <img src="<?= htmlspecialchars($imgPath) ?>" style="width:62px;height:50px;object-fit:cover;border-radius:6px;border:1px solid var(--border);"/>
+                  <span><input type="checkbox" name="remove_anh_truoc[]" value="<?= htmlspecialchars($imgPath) ?>"/> Xóa</span>
+                </label>
+                <?php endforeach; ?>
+              </div>
+              <?php endif; ?>
+            </div>
+
+            <div>
+              <label class="form-label" style="font-size:12px;color:var(--green);font-weight:700;">Thêm ảnh SAU bàn giao</label>
+              <input type="file" name="anh_sau[]" class="form-control" accept="image/*" multiple
+                     onchange="previewMultiple(this, 'previewEditSau')"/>
+              <div id="previewEditSau" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;"></div>
+              <?php if (!empty($anhSauList)): ?>
+              <div style="margin-top:8px;font-size:11px;color:var(--text3);">Chọn ảnh muốn xóa (nếu có):</div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px;">
+                <?php foreach ($anhSauList as $imgPath): ?>
+                <label style="display:flex;flex-direction:column;align-items:center;gap:4px;cursor:pointer;font-size:10px;color:var(--red);">
+                  <img src="<?= htmlspecialchars($imgPath) ?>" style="width:62px;height:50px;object-fit:cover;border-radius:6px;border:1px solid var(--border);"/>
+                  <span><input type="checkbox" name="remove_anh_sau[]" value="<?= htmlspecialchars($imgPath) ?>"/> Xóa</span>
+                </label>
+                <?php endforeach; ?>
+              </div>
+              <?php endif; ?>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="submit" class="btn btn-primary" style="font-size:12px;padding:7px 16px;">
+              💾 Lưu cập nhật hình ảnh
+            </button>
+          </div>
+        </form>
+      </details>
+      <?php endif; ?>
     </div>
-    <?php endif; ?>
 
     <!-- GHI CHÚ -->
     <?php if (!empty($bb['ghi_chu'])): ?>
@@ -109,4 +226,5 @@ require_once 'frontend/views/Layouts/header.php';
   </div>
 </div>
 
+<?php require_once 'frontend/views/BanGiao/_image_lightbox.php'; ?>
 <?php require_once 'frontend/views/Layouts/footer.php'; ?>

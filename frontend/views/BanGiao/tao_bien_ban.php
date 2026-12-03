@@ -124,9 +124,30 @@ require_once 'frontend/views/Layouts/header.php';
         </div>
       </div>
 
-      <div class="form-group">
-        <label class="form-label">📷 Chụp / Tải ảnh hiện trạng phòng khi bàn giao (ảnh phòng, đồng hồ...)</label>
-        <input type="file" name="anh_ban_giao" class="form-control" accept="image/*"/>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px;">
+        <div class="form-group" style="background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:14px;margin-bottom:0;">
+          <label class="form-label" style="color:var(--red);font-weight:700;">
+            📷 Hình ảnh TRƯỚC bàn giao (có thể chọn nhiều ảnh)
+          </label>
+          <input type="file" name="anh_truoc[]" class="form-control" accept="image/*" multiple
+                 onchange="previewMultiple(this, 'previewTruoc')"/>
+          <div style="font-size:11px;color:var(--text3);margin-top:6px;">
+            Hiện trạng phòng, thiết bị, đồng hồ điện nước trước khi bàn giao.
+          </div>
+          <div id="previewTruoc" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;"></div>
+        </div>
+
+        <div class="form-group" style="background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:14px;margin-bottom:0;">
+          <label class="form-label" style="color:var(--green);font-weight:700;">
+            📸 Hình ảnh SAU bàn giao (có thể chọn nhiều ảnh)
+          </label>
+          <input type="file" name="anh_sau[]" class="form-control" accept="image/*" multiple
+                 onchange="previewMultiple(this, 'previewSau')"/>
+          <div style="font-size:11px;color:var(--text3);margin-top:6px;">
+            Hiện trạng phòng sau khi dọn dẹp, sắp xếp hoặc hoàn tất bàn giao.
+          </div>
+          <div id="previewSau" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;"></div>
+        </div>
       </div>
 
       <div class="form-group" style="margin-bottom:20px;">
@@ -176,4 +197,5 @@ function xoaDong(btn) {
 }
 </script>
 
+<?php require_once 'frontend/views/BanGiao/_image_lightbox.php'; ?>
 <?php require_once 'frontend/views/Layouts/footer.php'; ?>
