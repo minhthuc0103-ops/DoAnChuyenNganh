@@ -2,7 +2,7 @@
  * Nguyên tắc: trang PHP (có session, CSRF, dữ liệu cá nhân, ảnh CCCD) KHÔNG BAO GIỜ được cache.
  * Chỉ cache file tĩnh trong frontend/assets/. Mất mạng -> hiện offline.html.
  * Đổi VERSION khi muốn ép trình duyệt xoá cache cũ. */
-const VERSION = 'v4';
+const VERSION = 'v5';
 const CACHE = 'roommanager-static-' + VERSION;
 const OFFLINE_URL = 'offline.html';
 // Ngoài offline.html (bắt buộc), file nào tải lỗi thì bỏ qua: addAll() hỏng cả lô chỉ vì 1 file 404
@@ -37,6 +37,7 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;                           // POST (form, upload) đi thẳng mạng
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;            // CDN, Google Fonts: để trình duyệt tự xử lý
+  if (url.searchParams.get('controller') === 'auth') return;  // Đăng nhập / Google OAuth đi thẳng mạng
 
   if (req.mode === 'navigate') {                              // mở trang: luôn lấy từ server
     e.respondWith(fetch(req).catch(() => caches.match(OFFLINE_URL)));

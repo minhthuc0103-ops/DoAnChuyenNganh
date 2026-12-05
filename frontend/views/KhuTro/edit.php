@@ -16,8 +16,8 @@ require_once 'frontend/views/Layouts/header.php';
         ⚠ <strong>Lưu ý:</strong> Thay đổi mã khu sẽ không tự đổi tên các phòng đã tạo. Nên cập nhật tên phòng thủ công sau khi đổi mã.
       </div>
 
-      <form method="POST" action="index.php?controller=khutro&action=edit&id=<?=$khu['id']?>
-            <?= Csrf::field() ?>">
+      <form method="POST" action="index.php?controller=khutro&action=edit&id=<?=$khu['id']?>">
+        <?= Csrf::field() ?>
         <div class="form-grid">
           <div class="form-group">
             <label class="form-label">Tên khu trọ <span style="color:var(--red)">*</span></label>

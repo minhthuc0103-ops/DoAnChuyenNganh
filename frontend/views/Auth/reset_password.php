@@ -32,12 +32,12 @@
         🔑 Đăng nhập ngay
       </a>
 
-    <?php elseif (!empty($error) && empty($token)): ?>
+    <?php elseif (!empty($error) && (!empty($tokenInvalid) || empty($token))): ?>
       <div class="card-title">⚠ Lỗi</div>
       <div class="card-sub">&nbsp;</div>
       <div class="alert-error"><span>⚠</span> <?= htmlspecialchars($error) ?></div>
       <a href="index.php?controller=auth&action=forgotPassword" class="btn-submit" style="text-decoration:none;background:linear-gradient(135deg,#4f8ef7,#7c5cfc);">
-        ← Thử lại
+        ← Yêu cầu mã OTP mới
       </a>
 
     <?php else: ?>
@@ -48,8 +48,8 @@
       <div class="alert-error"><span>⚠</span> <?= htmlspecialchars($error) ?></div>
       <?php endif; ?>
 
-      <form method="POST" action="index.php?controller=auth&action=resetPassword&token=<?= htmlspecialchars($token) ?>
-            <?= Csrf::field() ?>">
+      <form method="POST" action="index.php?controller=auth&action=resetPassword&token=<?= htmlspecialchars($token) ?>">
+        <?= Csrf::field() ?>
 
         <div class="field">
           <label>Mật khẩu mới <span style="color:#f75c5c">*</span></label>

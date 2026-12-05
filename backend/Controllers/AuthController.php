@@ -418,9 +418,11 @@ class AuthController {
         $token = $_GET['token'] ?? '';
         $error   = '';
         $success = '';
+        $tokenInvalid = false;
 
         if (empty($token) || $token !== ($_SESSION['reset_token'] ?? '')) {
             $error = 'Link đặt lại mật khẩu không hợp lệ hoặc đã hết hạn!';
+            $tokenInvalid = true;
             require 'frontend/views/Auth/reset_password.php';
             return;
         }
@@ -428,6 +430,7 @@ class AuthController {
         if (time() > ($_SESSION['reset_expires'] ?? 0)) {
             unset($_SESSION['reset_token'], $_SESSION['reset_user_id'], $_SESSION['reset_expires']);
             $error = 'Link đặt lại mật khẩu đã hết hạn (10 phút). Vui lòng thử lại!';
+            $tokenInvalid = true;
             require 'frontend/views/Auth/reset_password.php';
             return;
         }
