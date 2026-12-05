@@ -476,7 +476,18 @@ class BanGiaoController
             if ($actionType === 'hoan_tat') {
                 // Hoàn tất thanh lý & giải phóng phòng
                 $adminId = (int)($_SESSION['user_id'] ?? 0);
-                $this->model->hoanTatThanhLy($id, $adminId);
+                $xong = $this->model->hoanTatThanhLy($id, $adminId);
+
+                // Gửi phiếu quyết toán (PDF) qua email cho người thuê; lỗi gửi mail không làm hỏng việc thanh lý
+                if ($xong) {
+                    try {
+                        [$daGui, $tin] = QuyetToanThongBao::gui($id);
+                    } catch (\Throwable $e) {
+                        error_log('Gui phieu quyet toan loi: ' . $e->getMessage());
+                        [$daGui, $tin] = [false, 'Không gửi được email phiếu quyết toán.'];
+                    }
+                    $_SESSION['qt_mail'] = ['ok' => $daGui, 'msg' => $tin];
+                }
 
                 header('Location: index.php?controller=bangiao&action=inBienBanTraPhong&id=' . $id . '&msg=settled');
                 exit;

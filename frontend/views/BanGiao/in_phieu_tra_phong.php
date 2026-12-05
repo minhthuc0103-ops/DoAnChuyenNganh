@@ -77,7 +77,7 @@
       box-shadow: 0 4px 12px rgba(0,0,0,.15);
     }
     @media print {
-      .print-btn { display: none; }
+      .print-btn, .no-print { display: none; }
       body { padding: 0; }
     }
   </style>
@@ -86,6 +86,12 @@
 
 <button class="print-btn" onclick="window.print()">🖨 In phiếu quyết toán (Ctrl + P)</button>
 
+<?php if (!empty($_SESSION['qt_mail']) && $this->isAdmin()): $qtMail = $_SESSION['qt_mail']; unset($_SESSION['qt_mail']); ?>
+<div class="no-print" style="max-width:800px;margin:0 auto 16px;padding:10px 14px;border-radius:8px;font-family:Arial,sans-serif;font-size:14px;
+     background:<?= $qtMail['ok'] ? '#e8f7ee' : '#fff4e0' ?>;border:1px solid <?= $qtMail['ok'] ? '#9bd5b1' : '#f0c36d' ?>;color:#222;">
+  <?= $qtMail['ok'] ? '✅' : '⚠️' ?> <?= htmlspecialchars($qtMail['msg']) ?>
+</div>
+<?php endif; ?>
 <div class="print-container">
   <table class="header-table">
     <tr>
