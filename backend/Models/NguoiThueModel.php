@@ -464,29 +464,6 @@ class NguoiThueModel {
         return (int)$s->fetchColumn();
     }
 
-    /**
-     * Hợp đồng đang hiệu lực mà tài khoản này được ghi là NGƯỜI Ở CÙNG (không phải người đứng tên).
-     * Khớp theo CCCD hoặc số điện thoại (khác rỗng) của tài khoản / hồ sơ người thuê với người ở cùng trong hợp đồng.
-     * Trả 0 nếu không có. Dùng để cho người ở cùng XEM hợp đồng (chỉ xem).
-     */
-    public function getHopDongIdNguoiOCung(int $account_id): int {
-        $s = $this->db->prepare(
-            "SELECT ntp.hop_dong_id
-             FROM nguoi_thue_phong ntp
-             JOIN hop_dong hd ON hd.id = ntp.hop_dong_id AND hd.trang_thai = 'hieu_luc'
-             WHERE ntp.la_chu_hop_dong = 0
-               AND (
-                    (ntp.cccd <> '' AND ntp.cccd IN (SELECT cccd FROM nguoi_thue WHERE account_id = ? AND cccd <> ''))
-                 OR (ntp.sdt  <> '' AND ntp.sdt  IN (SELECT sdt  FROM nguoi_thue WHERE account_id = ? AND sdt  <> ''))
-                 OR (ntp.sdt  <> '' AND ntp.sdt  IN (SELECT sdt  FROM account    WHERE id = ?         AND sdt  <> ''))
-               )
-             ORDER BY hd.id DESC
-             LIMIT 1"
-        );
-        $s->execute([$account_id, $account_id, $account_id]);
-        return (int)$s->fetchColumn();
-    }
-
     public function linkAccount(int $id, ?int $account_id): bool {
         $s = $this->db->prepare("UPDATE nguoi_thue SET account_id=? WHERE id=?");
         return $s->execute([$account_id ?: null, $id]);

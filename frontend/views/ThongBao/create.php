@@ -20,8 +20,8 @@ require_once 'frontend/views/Layouts/header.php';
       <div class="msg-alert msg-error"><?= htmlspecialchars($error) ?></div>
       <?php endif; ?>
 
-      <form method="POST" action="index.php?controller=thongbao&action=<?= $isEdit ? "edit&id={$tb['id']}" : 'create' ?>
-            <?= Csrf::field() ?>">
+      <form method="POST" action="index.php?controller=thongbao&action=<?= $isEdit ? "edit&id={$tb['id']}" : 'create' ?>">
+        <?= Csrf::field() ?>
 
         <div class="form-group">
           <label class="form-label">Loại thông báo</label>

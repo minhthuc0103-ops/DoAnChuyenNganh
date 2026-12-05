@@ -28,8 +28,8 @@ require_once 'frontend/views/Layouts/header.php';
       <?php if(!empty($error)): ?>
       <div class="msg-alert msg-error" style="margin-bottom:16px;"><?= htmlspecialchars($error) ?></div>
       <?php endif; ?>
-      <form method="POST" action="index.php?controller=xe&action=them&id=<?= $hd['id']??0 ?>
-            <?= Csrf::field() ?>">
+      <form method="POST" action="index.php?controller=xe&action=them&id=<?= $hd['id']??0 ?>">
+        <?= Csrf::field() ?>
 
         <div class="form-group">
           <label class="form-label">Biển số xe <span style="color:var(--red)">*</span></label>
