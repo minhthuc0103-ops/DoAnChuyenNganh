@@ -347,15 +347,9 @@ class HopDongController {
                 // Xóa HĐ hiệu lực → phòng về trống
                 $this->phongModel->updateTrangThai($hd['phong_id'], 'trong');
             }
-            // Xóa luôn người thuê gắn với HĐ này (nguoi_thue_phong cascade)
-            // Xóa người thuê chính nếu không còn HĐ nào khác
-            $nguoi_thue_id = $hd['nguoi_thue_id'];
+            // Chỉ xóa hợp đồng (người ở cùng của HĐ xóa theo cascade).
+            // GIỮ NGUYÊN hồ sơ người thuê và tài khoản; muốn xóa người thuê thì xóa ở mục Người thuê.
             $this->model->delete($id);
-            // Kiểm tra còn HĐ không, nếu không → xóa người thuê
-            $conHD = $this->model->countByNguoiThue($nguoi_thue_id);
-            if ($conHD === 0) {
-                $this->ntModel->forceDelete($nguoi_thue_id);
-            }
         }
         header('Location: index.php?controller=hopdong&action=index&msg=deleted');
         exit;

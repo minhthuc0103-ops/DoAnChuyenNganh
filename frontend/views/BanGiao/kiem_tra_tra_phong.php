@@ -45,9 +45,14 @@ $npSau   = array_values(array_filter($nhanPhongImages['sau'] ?? [], fn($p) => is
 
         <!-- 1. TIỀN ĐIỆN PHÁT SINH -->
         <div style="background:var(--bg3);border-radius:10px;padding:16px;margin-bottom:16px;border:1px solid var(--border);">
-          <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:10px;display:flex;align-items:center;gap:6px;">
+          <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:10px;display:flex;align-items:center;gap:6px;justify-content:space-between;">
             <span>⚡ Quyết toán tiền điện</span>
+            <label class="btn btn-outline" style="font-size:12px;padding:5px 10px;cursor:pointer;margin:0;">
+              🤖 AI đọc số điện
+              <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="quetChiSoQuyetToan(this,'dien')"/>
+            </label>
           </div>
+          <div id="scanStatusDien" style="display:none;font-size:12px;margin-bottom:10px;"></div>
           <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;">
             <div class="form-group">
               <label class="form-label" style="font-size:11px;">Chỉ số đầu (kWh)</label>
@@ -73,9 +78,14 @@ $npSau   = array_values(array_filter($nhanPhongImages['sau'] ?? [], fn($p) => is
 
         <!-- 2. TIỀN NƯỚC PHÁT SINH -->
         <div style="background:var(--bg3);border-radius:10px;padding:16px;margin-bottom:16px;border:1px solid var(--border);">
-          <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:10px;display:flex;align-items:center;gap:6px;">
+          <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:10px;display:flex;align-items:center;gap:6px;justify-content:space-between;">
             <span>💧 Quyết toán tiền nước</span>
+            <label class="btn btn-outline" style="font-size:12px;padding:5px 10px;cursor:pointer;margin:0;">
+              🤖 AI đọc số nước
+              <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="quetChiSoQuyetToan(this,'nuoc')"/>
+            </label>
           </div>
+          <div id="scanStatusNuoc" style="display:none;font-size:12px;margin-bottom:10px;"></div>
           <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;">
             <div class="form-group">
               <label class="form-label" style="font-size:11px;">Chỉ số đầu (m³)</label>
@@ -326,6 +336,56 @@ function tinhQuyetToan() {
   document.getElementById('summaryChiPhiKhac').textContent = '-' + chiPhiKhac.toLocaleString() + 'đ';
 
   document.getElementById('lblTienHoanLai').textContent = tienHoanLai.toLocaleString() + 'đ';
+}
+
+// AI đọc số công tơ từ ảnh và điền vào ô "Chỉ số cuối" (chỉ đọc, KHÔNG tự tạo hóa đơn)
+async function quetChiSoQuyetToan(input, loai) {
+  if (!input.files || !input.files[0]) return;
+  const file = input.files[0];
+  const isDien = loai === 'dien';
+  const status = document.getElementById(isDien ? 'scanStatusDien' : 'scanStatusNuoc');
+  const dauEl  = document.getElementById(isDien ? 'dienDau' : 'nuocDau');
+  const cuoiEl = document.getElementById(isDien ? 'dienCuoi' : 'nuocCuoi');
+  const unit   = isDien ? 'kWh' : 'm³';
+
+  status.style.display = 'block';
+  status.innerHTML = '<span style="color:var(--accent);">🤖 AI đang đọc số trên ảnh công tơ...</span>';
+
+  const fd = new FormData();
+  fd.append('meter_image', file);
+  fd.append('type', loai);
+  fd.append('phong_id', '<?= (int)($yc['phong_id'] ?? 0) ?>');
+  fd.append('chi_so_' + loai + '_cu', dauEl.value || '0');
+  fd.append('auto_create_invoice', '0');
+
+  try {
+    const res = await fetch('index.php?controller=ai&action=quetChiSoDongHo', { method: 'POST', body: fd });
+    const data = await res.json();
+    input.value = '';
+    if (!data.ok) {
+      status.innerHTML = '<span style="color:var(--red);">❌ ' + (data.message || 'Lỗi quét') + '</span>';
+      return;
+    }
+    const so = (data.chi_so_moi !== undefined && data.chi_so_moi !== null) ? data.chi_so_moi : data.reading;
+    if (data.doc_duoc === false || so === null || so === undefined || !(so > 0)) {
+      status.innerHTML = '<span style="color:var(--amber);font-weight:700;">⚠️ ' + (data.ghi_chu || 'AI chưa đọc được số trên ảnh.') + ' Hãy nhập tay.</span>';
+      cuoiEl.focus();
+      return;
+    }
+    cuoiEl.value = so;
+    // Chỉ số đầu đang để 0 thì lấy số đã nhớ của phòng (nếu có)
+    if ((parseFloat(dauEl.value) || 0) === 0 && data.chi_so_cu > 0) dauEl.value = data.chi_so_cu;
+    tinhQuyetToan();
+    if (data.can_kiem_tra) {
+      status.innerHTML = '<span style="color:var(--amber);font-weight:700;">⚠️ AI đọc được ' + so + ' ' + unit + ' nhưng CHƯA CHẮC CHẮN. Hãy nhìn ảnh, đối chiếu từng chữ số và sửa nếu sai.</span>'
+        + (data.ghi_chu ? '<div style="font-size:11px;margin-top:3px;">' + data.ghi_chu + '</div>' : '');
+    } else {
+      const pct = data.do_tin_cay ? Math.round(data.do_tin_cay * 100) : 0;
+      status.innerHTML = '<span style="color:var(--green);font-weight:700;">✅ AI đọc số cuối: ' + so + ' ' + unit + ' (độ tin cậy ' + pct + '%). Vẫn nên liếc lại ảnh trước khi xác nhận.</span>';
+    }
+  } catch (e) {
+    status.innerHTML = '<span style="color:var(--amber);">⚠️ Không gọi được AI. Vui lòng nhập số tay.</span>';
+  }
 }
 
 function submitQuyetToan(type) {

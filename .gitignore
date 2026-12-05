@@ -26,3 +26,10 @@ public/uploads/chung_tu/
 
 # Khóa API AI (Gemini / Claude / OpenAI) — KHÔNG đưa lên Git
 backend/config/ai.local.php
+
+# Tai khoan ngan hang nhan tien cua rieng tung may - KHONG dua len Git
+backend/config/payment.local.php
+backend/config/payment.local.example.php
+
+# Anh cong to dien/nuoc do chu tro/nguoi thue tai len - KHONG dua len Git
+public/uploads/chi_so/
