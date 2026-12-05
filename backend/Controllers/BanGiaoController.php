@@ -87,8 +87,10 @@ class BanGiaoController
             require 'frontend/views/BanGiao/admin_index.php';
         } else {
             $activeRental = $this->model->getActiveRentalByAccount($userId);
-            $bienBanList = $this->model->getBienBanByUser($userId);
-            $traPhongList = $this->model->getYeuCauTraPhongByUser($userId);
+            // Người thuê chỉ xem dữ liệu thuộc hợp đồng hiện tại của mình, không thấy hợp đồng / phòng cũ
+            $hdXem = $this->model->getHopDongXemCuaUser($userId);
+            $bienBanList = $this->model->getBienBanByUser($userId, $hdXem);
+            $traPhongList = $this->model->getYeuCauTraPhongByUser($userId, $hdXem);
             $soChoKiemTra = $this->model->countPendingTraPhongByUser($userId);
             require 'frontend/views/BanGiao/user_index.php';
         }
@@ -330,7 +332,15 @@ class BanGiaoController
                 exit;
             }
 
+            // Quy tắc hoàn cọc: chỉ khai báo trong ngày 1–5 của THÁNG CUỐI hợp đồng mới được hoàn cọc
+            $dg = HoanCocQuyTac::danhGia((string)$activeRental['ngay_ket_thuc']);
+            if (!$dg['hoan_coc'] && empty($_POST['dong_y_mat_coc'])) {
+                header('Location: index.php?controller=bangiao&action=index&err=' . urlencode('Khai báo lúc này sẽ KHÔNG được hoàn cọc. Hãy tick ô xác nhận đã hiểu nếu vẫn muốn gửi yêu cầu.'));
+                exit;
+            }
+
             $ycId = $this->model->createYeuCauTraPhong([
+                'du_dieu_kien_hoan_coc' => $dg['hoan_coc'] ? 1 : 0,
                 'hop_dong_id'      => $activeRental['id'],
                 'phong_id'         => $activeRental['phong_id'],
                 'nguoi_thue_id'    => $activeRental['nguoi_thue_id'],
@@ -353,7 +363,7 @@ class BanGiaoController
                     $adminId,
                     'Hệ thống',
                     'system',
-                    "📢 Yêu cầu trả phòng mới:\nKhách: {$activeRental['ho_ten']} - Phòng {$activeRental['so_phong']}\nNgày dự kiến trả: {$ngayDuKien}\nLý do: {$lyDo}",
+                    "📢 Yêu cầu trả phòng mới:\nKhách: {$activeRental['ho_ten']} - Phòng {$activeRental['so_phong']}\nNgày dự kiến trả: {$ngayDuKien}\nLý do: {$lyDo}\n" . ($dg['hoan_coc'] ? 'Hoàn cọc: ĐƯỢC (khai báo đúng khung ' . $dg['khung'] . ')' : 'Hoàn cọc: KHÔNG (khai báo ngoài khung ' . $dg['khung'] . ')'),
                     'system'
                 );
             } catch (\Throwable $e) {}
@@ -407,6 +417,17 @@ class BanGiaoController
         $traPhongImages = BanGiaoModel::getTraPhongImages($yc);
         $error = '';
 
+        // Đã xác nhận hóa đơn hoặc đã thanh lý thì khóa việc sửa quyết toán
+        $daKhoa = in_array($yc['trang_thai'], ['cho_nhan_tien', 'da_thanh_ly'], true);
+        // Khách khai báo ngoài ngày 1–5 tháng cuối → không hoàn cọc
+        $duHoanCoc = (int)($yc['du_dieu_kien_hoan_coc'] ?? 1) === 1;
+        $quyTac    = HoanCocQuyTac::danhGia((string)$yc['ngay_ket_thuc'], (string)$yc['ngay_yeu_cau']);
+
+        if ($_SERVER['REQUEST_METHOD'] === 'POST' && $daKhoa) {
+            header('Location: index.php?controller=bangiao&action=kiemTraTraPhong&id=' . $id);
+            exit;
+        }
+
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             Csrf::check();
 
@@ -432,7 +453,7 @@ class BanGiaoController
 
             // Tiền hoàn lại = Tiền cọc - (Điện + Nước + Hư hỏng + Vệ sinh + Chi phí khác)
             $tongKhauTru    = $tienDien + $tienNuoc + $chiPhiHuHong + $phiVeSinh + $chiPhiKhac;
-            $tienHoanLai    = max(0, $tienCocGoc - $tongKhauTru);
+            $tienHoanLai    = $duHoanCoc ? max(0, $tienCocGoc - $tongKhauTru) : 0;   // mất cọc: không hoàn đồng nào
 
             // Hình ảnh bàn giao trả phòng trước & sau
             $removeTruoc = is_array($_POST['remove_anh_truoc'] ?? null) ? $_POST['remove_anh_truoc'] : [];
@@ -473,23 +494,36 @@ class BanGiaoController
             $actionType = $_POST['action_type'] ?? 'luu_nhap';
             $this->model->luuQuyetToan($id, $payload);
 
-            if ($actionType === 'hoan_tat') {
-                // Hoàn tất thanh lý & giải phóng phòng
+            if (in_array($actionType, ['xac_nhan', 'hoan_tat'], true)) {
+                // Admin XÁC NHẬN HÓA ĐƠN: gửi hóa đơn qua email + thông báo cho người thuê, rồi CHỜ người thuê
+                // xác nhận đã nhận tiền (xacNhanDaNhanTien) thì mới hoàn tất thanh lý & giải phóng phòng.
                 $adminId = (int)($_SESSION['user_id'] ?? 0);
-                $xong = $this->model->hoanTatThanhLy($id, $adminId);
+                $this->model->xacNhanHoaDon($id, $adminId);
 
-                // Gửi phiếu quyết toán (PDF) qua email cho người thuê; lỗi gửi mail không làm hỏng việc thanh lý
-                if ($xong) {
-                    try {
-                        [$daGui, $tin] = QuyetToanThongBao::gui($id);
-                    } catch (\Throwable $e) {
-                        error_log('Gui phieu quyet toan loi: ' . $e->getMessage());
-                        [$daGui, $tin] = [false, 'Không gửi được email phiếu quyết toán.'];
-                    }
-                    $_SESSION['qt_mail'] = ['ok' => $daGui, 'msg' => $tin];
+                // Lỗi gửi mail / thông báo không làm hỏng việc xác nhận
+                try {
+                    [$daGui, $tin] = QuyetToanThongBao::gui($id);
+                } catch (\Throwable $e) {
+                    error_log('Gui phieu quyet toan loi: ' . $e->getMessage());
+                    [$daGui, $tin] = [false, 'Không gửi được email phiếu quyết toán.'];
+                }
+                $_SESSION['qt_mail'] = ['ok' => $daGui, 'msg' => $tin];
+
+                try {
+                    $noiDung = "Quản lý đã xác nhận hóa đơn quyết toán trả phòng {$yc['so_phong']}.\n"
+                        . ($duHoanCoc
+                            ? 'Số tiền cọc được hoàn lại: ' . number_format($tienHoanLai) . "đ.\nSau khi nhận được tiền, vào Bàn giao & Trả phòng và bấm \"Xác nhận đã nhận tiền\" để hoàn tất."
+                            : "Khai báo ngoài khung ngày {$quyTac['khung']} nên tiền cọc không được hoàn.\nVào Bàn giao & Trả phòng và bấm \"Xác nhận\" để hoàn tất.");
+                    (new ThongBaoModel())->createRieng(
+                        'Hóa đơn quyết toán trả phòng đã được xác nhận',
+                        $noiDung, 'khac', $_SESSION['ho_ten'] ?? 'Quản lý', [(int)$yc['user_id']]
+                    );
+                } catch (\Throwable $e) {
+                    error_log('Khong tao duoc thong bao quyet toan: ' . $e->getMessage());
                 }
 
-                header('Location: index.php?controller=bangiao&action=inBienBanTraPhong&id=' . $id . '&msg=settled');
+                // Về danh sách yêu cầu trả phòng (hiện "Đã xác nhận hóa đơn" + kết quả gửi email)
+                header('Location: index.php?controller=bangiao&action=index&tab=tra_phong&msg=confirmed');
                 exit;
             }
 
@@ -499,6 +533,63 @@ class BanGiaoController
 
         $title = 'Kiểm tra & Quyết toán trả phòng #' . $yc['id'];
         require 'frontend/views/BanGiao/kiem_tra_tra_phong.php';
+    }
+
+    // NGƯỜI THUÊ xác nhận đã nhận tiền (hoặc đã xem hóa đơn nếu không có tiền hoàn) → hoàn tất thanh lý, trả phòng
+    public function xacNhanDaNhanTien(): void
+    {
+        if ($this->isAdmin() || $_SERVER['REQUEST_METHOD'] !== 'POST') {
+            header('Location: index.php?controller=bangiao&action=index');
+            exit;
+        }
+        Csrf::check();
+
+        $id = (int)($_POST['id'] ?? 0);
+        $yc = $id > 0 ? $this->model->getYeuCauTraPhongById($id) : null;
+        if (!$yc || !$this->laCuaToi((int)$yc['nguoi_thue_id'], (int)$yc['user_id']) || $yc['trang_thai'] !== 'cho_nhan_tien') {
+            header('Location: index.php?controller=bangiao&action=index&err=' . urlencode('Yêu cầu này chưa ở bước chờ bạn xác nhận.'));
+            exit;
+        }
+
+        if (!$this->model->hoanTatThanhLy($id, 0)) {
+            header('Location: index.php?controller=bangiao&action=index&err=' . urlencode('Không hoàn tất được, vui lòng thử lại hoặc liên hệ quản lý.'));
+            exit;
+        }
+
+        // Báo cho quản lý biết
+        try {
+            $adminId = (int)Database::getInstance()->query("SELECT id FROM account WHERE vai_tro IN ('quan_ly','chu_tro') ORDER BY id LIMIT 1")->fetchColumn();
+            if ($adminId > 0) {
+                (new ChatModel())->send(
+                    $adminId, 'Hệ thống', 'system',
+                    "✅ {$yc['ten_nguoi_thue']} (Phòng {$yc['so_phong']}) đã xác nhận nhận tiền. Hợp đồng đã kết thúc, phòng chuyển về trống.",
+                    'system'
+                );
+            }
+        } catch (\Throwable $e) {}
+
+        header('Location: index.php?controller=bangiao&action=index&msg=completed');
+        exit;
+    }
+
+    // ADMIN hoàn tất thay người thuê (khi người thuê không bấm xác nhận nhưng đã chuyển tiền xong)
+    public function hoanTatThayNguoiThue(): void
+    {
+        if (!$this->isAdmin() || $_SERVER['REQUEST_METHOD'] !== 'POST') {
+            header('Location: index.php?controller=bangiao&action=index');
+            exit;
+        }
+        Csrf::check();
+
+        $id = (int)($_POST['id'] ?? 0);
+        $yc = $id > 0 ? $this->model->getYeuCauTraPhongById($id) : null;
+        if ($yc && $yc['trang_thai'] === 'cho_nhan_tien') {
+            $this->model->hoanTatThanhLy($id, (int)($_SESSION['user_id'] ?? 0));
+            header('Location: index.php?controller=bangiao&action=inBienBanTraPhong&id=' . $id . '&msg=settled');
+            exit;
+        }
+        header('Location: index.php?controller=bangiao&action=index');
+        exit;
     }
 
     // In phiếu quyết toán trả phòng

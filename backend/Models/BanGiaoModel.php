@@ -50,7 +50,7 @@ class BanGiaoModel
               `so_tai_khoan` VARCHAR(50) DEFAULT '',
               `ngan_hang` VARCHAR(100) DEFAULT '',
               `ten_chu_tk` VARCHAR(100) DEFAULT '',
-              `trang_thai` ENUM('cho_kiem_tra','dang_kiem_tra','da_thanh_ly','tu_choi') DEFAULT 'cho_kiem_tra',
+              `trang_thai` ENUM('cho_kiem_tra','dang_kiem_tra','cho_nhan_tien','da_thanh_ly','tu_choi') DEFAULT 'cho_kiem_tra',
               `chi_so_dien_dau` INT DEFAULT 0,
               `chi_so_dien_cuoi` INT DEFAULT 0,
               `don_gia_dien` DECIMAL(12,2) DEFAULT 0,
@@ -89,7 +89,21 @@ class BanGiaoModel
         $this->ensureColumns('yeu_cau_tra_phong', [
             'anh_truoc' => 'TEXT DEFAULT NULL AFTER `anh_tra_phong`',
             'anh_sau'   => 'TEXT DEFAULT NULL AFTER `anh_truoc`',
+            // 1 = khai báo đúng khung ngày 1-5 tháng cuối (được hoàn cọc), 0 = mất cọc. Bản ghi cũ mặc định 1 (giữ nguyên cách tính cũ).
+            'du_dieu_kien_hoan_coc' => 'TINYINT(1) NOT NULL DEFAULT 1',
+            'ngay_xac_nhan_hoa_don' => 'DATETIME DEFAULT NULL',
         ]);
+
+        // Thêm trạng thái "cho_nhan_tien" (admin đã xác nhận hóa đơn, chờ người thuê xác nhận đã nhận tiền) cho DB đã có sẵn
+        try {
+            $row = $this->db->query("SHOW COLUMNS FROM `yeu_cau_tra_phong` LIKE 'trang_thai'")->fetch(PDO::FETCH_ASSOC);
+            if ($row && stripos((string)$row['Type'], 'cho_nhan_tien') === false) {
+                $this->db->exec("ALTER TABLE `yeu_cau_tra_phong` MODIFY `trang_thai`
+                    ENUM('cho_kiem_tra','dang_kiem_tra','cho_nhan_tien','da_thanh_ly','tu_choi') NOT NULL DEFAULT 'cho_kiem_tra'");
+            }
+        } catch (\Throwable $e) {
+            error_log('Khong cap nhat duoc enum trang_thai yeu_cau_tra_phong: ' . $e->getMessage());
+        }
     }
 
     private function ensureColumns(string $table, array $columns): void
@@ -219,18 +233,39 @@ class BanGiaoModel
         return $res ?: null;
     }
 
-    public function getBienBanByUser(int $userId): array
+    /**
+     * Hợp đồng mà người thuê được xem dữ liệu bàn giao / trả phòng: hợp đồng đang hiệu lực;
+     * nếu không còn hợp đồng hiệu lực thì lấy hợp đồng gần nhất (để vẫn xem được phiếu vừa thanh lý).
+     * Có hợp đồng mới thì dữ liệu của hợp đồng cũ không còn hiện nữa.
+     */
+    public function getHopDongXemCuaUser(int $userId): int
     {
+        $stmt = $this->db->prepare("
+            SELECT hd.id
+            FROM hop_dong hd
+            JOIN nguoi_thue nt ON hd.nguoi_thue_id = nt.id
+            WHERE nt.account_id = ?
+            ORDER BY (hd.trang_thai = 'hieu_luc') DESC, hd.id DESC
+            LIMIT 1
+        ");
+        $stmt->execute([$userId]);
+        return (int)$stmt->fetchColumn();
+    }
+
+    /** @param int|null $hopDongId chỉ lấy biên bản của hợp đồng này (null = không lọc; 0 = không có hợp đồng → rỗng) */
+    public function getBienBanByUser(int $userId, ?int $hopDongId = null): array
+    {
+        if ($hopDongId === 0) return [];
         $stmt = $this->db->prepare("
             SELECT bb.*, p.so_phong, kt.ten_khu, nt.ho_ten AS ten_nguoi_thue
             FROM bien_ban_ban_giao bb
             JOIN phong p ON bb.phong_id = p.id
             LEFT JOIN khu_tro kt ON p.khu_id = kt.id
             JOIN nguoi_thue nt ON bb.nguoi_thue_id = nt.id
-            WHERE nt.account_id = ?
+            WHERE nt.account_id = ?" . ($hopDongId !== null ? " AND bb.hop_dong_id = ?" : "") . "
             ORDER BY bb.ngay_lap DESC, bb.id DESC
         ");
-        $stmt->execute([$userId]);
+        $stmt->execute($hopDongId !== null ? [$userId, $hopDongId] : [$userId]);
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
 
@@ -306,7 +341,7 @@ class BanGiaoModel
     public function getAllYeuCauTraPhong(?string $filter = null, bool $chiHieuLuc = false): array
     {
         if ($chiHieuLuc) {
-            $dk = "(hd.trang_thai = 'hieu_luc' OR yc.trang_thai IN ('cho_kiem_tra','dang_kiem_tra'))";
+            $dk = "(hd.trang_thai = 'hieu_luc' OR yc.trang_thai IN ('cho_kiem_tra','dang_kiem_tra','cho_nhan_tien'))";
             return $this->getAllYeuCauTraPhongDieuKien($filter, $dk);
         }
         return $this->getAllYeuCauTraPhongDieuKien($filter, null);
@@ -327,7 +362,7 @@ class BanGiaoModel
         ";
         $params = [];
         $where  = [];
-        if ($filter !== null && in_array($filter, ['cho_kiem_tra', 'dang_kiem_tra', 'da_thanh_ly', 'tu_choi'], true)) {
+        if ($filter !== null && in_array($filter, ['cho_kiem_tra', 'dang_kiem_tra', 'cho_nhan_tien', 'da_thanh_ly', 'tu_choi'], true)) {
             $where[]  = "yc.trang_thai = ?";
             $params[] = $filter;
         }
@@ -338,7 +373,7 @@ class BanGiaoModel
             $sql .= " WHERE " . implode(' AND ', $where);
         }
         $sql .= " ORDER BY
-                  FIELD(yc.trang_thai, 'cho_kiem_tra', 'dang_kiem_tra', 'da_thanh_ly', 'tu_choi'),
+                  FIELD(yc.trang_thai, 'cho_kiem_tra', 'dang_kiem_tra', 'cho_nhan_tien', 'da_thanh_ly', 'tu_choi'),
                   yc.created_at DESC";
 
         $stmt = $this->db->prepare($sql);
@@ -368,8 +403,10 @@ class BanGiaoModel
         return $res ?: null;
     }
 
-    public function getYeuCauTraPhongByUser(int $userId): array
+    /** @param int|null $hopDongId chỉ lấy yêu cầu của hợp đồng này (null = không lọc; 0 = không có hợp đồng → rỗng) */
+    public function getYeuCauTraPhongByUser(int $userId, ?int $hopDongId = null): array
     {
+        if ($hopDongId === 0) return [];
         $stmt = $this->db->prepare("
             SELECT yc.*, p.so_phong, kt.ten_khu, nt.ho_ten AS ten_nguoi_thue, hd.tien_coc
             FROM yeu_cau_tra_phong yc
@@ -377,10 +414,10 @@ class BanGiaoModel
             LEFT JOIN khu_tro kt ON p.khu_id = kt.id
             JOIN nguoi_thue nt ON yc.nguoi_thue_id = nt.id
             JOIN hop_dong hd ON yc.hop_dong_id = hd.id
-            WHERE yc.user_id = ?
+            WHERE yc.user_id = ?" . ($hopDongId !== null ? " AND yc.hop_dong_id = ?" : "") . "
             ORDER BY yc.created_at DESC
         ");
-        $stmt->execute([$userId]);
+        $stmt->execute($hopDongId !== null ? [$userId, $hopDongId] : [$userId]);
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
 
@@ -394,7 +431,7 @@ class BanGiaoModel
     public function countPendingTraPhongByUser(int $userId): int
     {
         $stmt = $this->db->prepare("
-            SELECT COUNT(*) FROM yeu_cau_tra_phong WHERE user_id = ? AND trang_thai IN ('cho_kiem_tra', 'dang_kiem_tra')
+            SELECT COUNT(*) FROM yeu_cau_tra_phong WHERE user_id = ? AND trang_thai IN ('cho_kiem_tra', 'dang_kiem_tra', 'cho_nhan_tien')
         ");
         $stmt->execute([$userId]);
         return (int)$stmt->fetchColumn();
@@ -407,8 +444,8 @@ class BanGiaoModel
                 hop_dong_id, phong_id, nguoi_thue_id, user_id,
                 ngay_yeu_cau, ngay_du_kien_tra, ly_do,
                 so_tai_khoan, ngan_hang, ten_chu_tk,
-                tien_coc_goc, trang_thai
-            ) VALUES (?, ?, ?, ?, CURDATE(), ?, ?, ?, ?, ?, ?, 'cho_kiem_tra')
+                tien_coc_goc, du_dieu_kien_hoan_coc, trang_thai
+            ) VALUES (?, ?, ?, ?, CURDATE(), ?, ?, ?, ?, ?, ?, ?, 'cho_kiem_tra')
         ");
         $stmt->execute([
             (int)$data['hop_dong_id'],
@@ -420,7 +457,8 @@ class BanGiaoModel
             $data['so_tai_khoan'] ?? '',
             $data['ngan_hang'] ?? '',
             $data['ten_chu_tk'] ?? '',
-            (float)($data['tien_coc_goc'] ?? 0)
+            (float)($data['tien_coc_goc'] ?? 0),
+            !empty($data['du_dieu_kien_hoan_coc']) ? 1 : 0
         ]);
         return (int)$this->db->lastInsertId();
     }
@@ -486,10 +524,23 @@ class BanGiaoModel
         ]);
     }
 
+    /** Admin xác nhận hóa đơn quyết toán: chuyển sang "chờ người thuê xác nhận đã nhận tiền". Chưa trả phòng / chưa giải phóng phòng. */
+    public function xacNhanHoaDon(int $id, int $adminId): bool
+    {
+        $stmt = $this->db->prepare("
+            UPDATE yeu_cau_tra_phong
+            SET trang_thai = 'cho_nhan_tien', nguoi_thanh_ly_id = ?, ngay_xac_nhan_hoa_don = NOW()
+            WHERE id = ? AND trang_thai IN ('cho_kiem_tra','dang_kiem_tra','cho_nhan_tien')
+        ");
+        return $stmt->execute([$adminId ?: null, $id]);
+    }
+
     public function hoanTatThanhLy(int $id, int $adminId): bool
     {
         $yc = $this->getYeuCauTraPhongById($id);
         if (!$yc) return false;
+        if ($yc['trang_thai'] === 'da_thanh_ly' || $yc['trang_thai'] === 'tu_choi') return false;   // đã xong: không tạo trùng biên bản
+        if ($adminId <= 0) $adminId = (int)($yc['nguoi_thanh_ly_id'] ?? 0);   // người thuê tự xác nhận: dùng admin đã xác nhận hóa đơn
 
         $this->db->beginTransaction();
         try {

@@ -5,6 +5,7 @@ require_once 'frontend/views/Layouts/header.php';
 $statusMap = [
     'cho_kiem_tra'  => ['⏳', 'Chờ quản lý kiểm tra phòng', 'p-amber'],
     'dang_kiem_tra' => ['🔍', 'Đang kiểm tra & Quyết toán', 'p-blue'],
+    'cho_nhan_tien' => ['💰', 'Đã xác nhận hóa đơn — chờ bạn xác nhận đã nhận tiền', 'p-amber'],
     'da_thanh_ly'   => ['✅', 'Đã thanh lý & Hoàn trả cọc', 'p-green'],
     'tu_choi'       => ['❌', 'Đã hủy', 'p-red'],
 ];
@@ -30,6 +31,7 @@ $statusMap = [
   <?php
     if ($_GET['msg'] === 'requested') echo '✓ Đã gửi yêu cầu trả phòng thành công! Quản lý sẽ liên hệ kiểm tra phòng và quyết toán cọc.';
     elseif ($_GET['msg'] === 'cancelled') echo '✓ Đã hủy yêu cầu trả phòng.';
+    elseif ($_GET['msg'] === 'completed') echo '✓ Đã xác nhận. Việc trả phòng và thanh lý hợp đồng đã hoàn tất. Cảm ơn bạn!';
     else echo '✓ Thao tác thành công.';
   ?>
 </div>
@@ -88,10 +90,25 @@ $statusMap = [
           <input type="date" name="ngay_du_kien_tra" class="form-control"
                  min="<?= date('Y-m-d') ?>"
                  value="<?= date('Y-m-d', strtotime('+30 days')) ?>" required/>
-          <div style="font-size:11px;color:var(--text3);margin-top:4px;">
-            💡 Theo quy định, vui lòng báo trước tối thiểu 30 ngày để đảm bảo điều kiện hoàn trả 100% tiền cọc.
-          </div>
         </div>
+
+        <?php $dgHoanCoc = HoanCocQuyTac::danhGia((string)$activeRental['ngay_ket_thuc']); ?>
+        <?php if ($dgHoanCoc['hoan_coc']): ?>
+        <div style="background:rgba(34,201,147,.08);border:1px solid rgba(34,201,147,.3);border-radius:8px;padding:10px 12px;margin-bottom:14px;font-size:12.5px;line-height:1.6;">
+          ✅ <b>Bạn khai báo đúng thời điểm.</b> Hôm nay nằm trong ngày <?= htmlspecialchars($dgHoanCoc['khung']) ?> (tháng cuối hợp đồng)
+          nên sẽ được hoàn tiền cọc, sau khi trừ điện, nước và các khoản phát sinh.
+        </div>
+        <?php else: ?>
+        <div style="background:rgba(239,68,68,.08);border:1px solid rgba(239,68,68,.35);border-radius:8px;padding:10px 12px;margin-bottom:14px;font-size:12.5px;line-height:1.6;">
+          ⚠️ <b style="color:var(--red);">Khai báo lúc này sẽ KHÔNG được hoàn tiền cọc.</b><br>
+          Chỉ được hoàn cọc khi khai báo trong ngày <b><?= htmlspecialchars($dgHoanCoc['khung']) ?></b>
+          (ngày 1–5 của tháng cuối; hợp đồng của bạn kết thúc <?= date('d/m/Y', strtotime($activeRental['ngay_ket_thuc'])) ?>).
+          <label style="display:flex;gap:8px;align-items:flex-start;margin-top:8px;cursor:pointer;">
+            <input type="checkbox" name="dong_y_mat_coc" value="1" required style="margin-top:3px;"/>
+            <span>Tôi đã hiểu và đồng ý <b>mất tiền cọc</b> (<?= number_format((float)$activeRental['tien_coc']) ?>đ) nếu vẫn gửi yêu cầu này.</span>
+          </label>
+        </div>
+        <?php endif; ?>
 
         <div class="form-group">
           <label class="form-label">Lý do trả phòng <span style="color:var(--red)">*</span></label>
@@ -198,7 +215,12 @@ $statusMap = [
             <?php endif; ?>
           </div>
           <?php endif; ?>
-          <?php if ($yc['trang_thai'] === 'da_thanh_ly'): ?>
+          <?php if (in_array($yc['trang_thai'], ['da_thanh_ly', 'cho_nhan_tien'], true)): ?>
+          <?php if ((int)($yc['du_dieu_kien_hoan_coc'] ?? 1) === 0): ?>
+          <div style="background:rgba(239,68,68,.08);border:1px solid rgba(239,68,68,.35);border-radius:8px;padding:10px 12px;margin-bottom:10px;font-size:13px;">
+            ⚠️ Yêu cầu này khai báo ngoài ngày 1–5 của tháng cuối hợp đồng nên <b>tiền cọc không được hoàn</b>.
+          </div>
+          <?php endif; ?>
           <div style="background:rgba(34,201,147,.08);border:1px solid rgba(34,201,147,.25);border-radius:8px;padding:12px 14px;margin-bottom:10px;">
             <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px;">
               <span>Tiền cọc ban đầu:</span>
@@ -229,11 +251,21 @@ $statusMap = [
               <span><?= number_format($yc['tien_hoan_lai']) ?>đ</span>
             </div>
           </div>
-          <div style="display:flex;gap:10px;">
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
             <a href="index.php?controller=bangiao&action=inBienBanTraPhong&id=<?=$yc['id']?>" target="_blank"
                class="btn btn-primary" style="font-size:12px;padding:6px 14px;">
               🖨 Xem phiếu quyết toán chi tiết
             </a>
+            <?php if ($yc['trang_thai'] === 'cho_nhan_tien'): ?>
+            <form method="POST" action="index.php?controller=bangiao&action=xacNhanDaNhanTien" style="margin:0;"
+                  onsubmit="return confirm('<?= $yc['tien_hoan_lai'] > 0 ? 'Bạn xác nhận ĐÃ NHẬN ĐỦ tiền hoàn cọc? ' : 'Bạn xác nhận đã xem hóa đơn? ' ?>Sau khi xác nhận, hợp đồng sẽ kết thúc và việc trả phòng hoàn tất.')">
+              <?= Csrf::field() ?>
+              <input type="hidden" name="id" value="<?= (int)$yc['id'] ?>"/>
+              <button type="submit" class="btn btn-primary" style="font-size:13px;padding:7px 16px;font-weight:700;background:linear-gradient(135deg,#16a34a,#22c993);">
+                <?= $yc['tien_hoan_lai'] > 0 ? '✅ Tôi đã nhận tiền — Hoàn tất' : '✅ Xác nhận — Hoàn tất' ?>
+              </button>
+            </form>
+            <?php endif; ?>
           </div>
           <?php elseif ($yc['trang_thai'] === 'cho_kiem_tra'): ?>
           <a href="index.php?controller=bangiao&action=huyYeuCauTraPhong&id=<?=$yc['id']?>"

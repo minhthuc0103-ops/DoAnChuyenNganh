@@ -16,8 +16,8 @@ require_once 'frontend/views/Layouts/header.php';
 <!-- FILTER -->
 <div style="display:flex;gap:7px;margin-bottom:22px;flex-wrap:wrap;">
 <?php
-$filter=$_GET['filter']??'all';
-$tabs=['all'=>'Tất cả','hieu_luc'=>'Đang hiệu lực','het_han'=>'Hết hạn','da_huy'=>'Đã hủy'];
+$filter=$_GET['filter']??'hieu_luc';
+$tabs=['hieu_luc'=>'Đang hiệu lực','het_han'=>'Hết hạn','da_huy'=>'Đã hủy','all'=>'Tất cả (gồm lịch sử)'];
 foreach($tabs as $val=>$lbl): $a=($filter===$val); ?>
 <a href="index.php?controller=hopdong&action=index&filter=<?=$val?>"
    style="padding:7px 18px;border-radius:20px;font-size:13px;font-weight:600;text-decoration:none;

@@ -6,6 +6,7 @@ $activeTab = $_GET['tab'] ?? 'tra_phong';
 $statusMap = [
     'cho_kiem_tra'  => ['⏳', 'Chờ kiểm tra', 'p-amber'],
     'dang_kiem_tra' => ['🔍', 'Đang kiểm tra', 'p-blue'],
+    'cho_nhan_tien' => ['✅', 'Đã xác nhận hóa đơn', 'p-amber'],
     'da_thanh_ly'   => ['✅', 'Đã thanh lý', 'p-green'],
     'tu_choi'       => ['❌', 'Đã hủy', 'p-red'],
 ];
@@ -24,7 +25,15 @@ $statusMap = [
 </div>
 <?php require 'frontend/views/Layouts/loc_hop_dong.php'; ?>
 
-<?php if (!empty($_GET['msg'])): ?>
+<?php if (($_GET['msg'] ?? '') === 'confirmed'): ?>
+<div class="msg-alert msg-success" style="margin-bottom:14px;font-weight:700;">
+  ✅ Đã xác nhận hóa đơn quyết toán.
+  <?php if (!empty($_SESSION['qt_mail'])): $qtMail = $_SESSION['qt_mail']; unset($_SESSION['qt_mail']); ?>
+  <div style="font-weight:400;margin-top:4px;"><?= $qtMail['ok'] ? '📧' : '⚠️' ?> <?= htmlspecialchars($qtMail['msg']) ?></div>
+  <?php endif; ?>
+  <div style="font-weight:400;margin-top:4px;">🔔 Đã gửi thông báo cho người thuê. Đang chờ họ bấm xác nhận đã nhận tiền để hoàn tất.</div>
+</div>
+<?php elseif (!empty($_GET['msg'])): ?>
 <div class="msg-alert msg-success" style="margin-bottom:14px;">
   <?php
     if ($_GET['msg'] === 'created') echo '✓ Đã tạo biên bản bàn giao thành công.';
@@ -60,7 +69,7 @@ $statusMap = [
 <?php
   $totalYc = count($traPhongList ?? []);
   $ycCho = count(array_filter($traPhongList ?? [], fn($x) => $x['trang_thai'] === 'cho_kiem_tra'));
-  $ycDang = count(array_filter($traPhongList ?? [], fn($x) => $x['trang_thai'] === 'dang_kiem_tra'));
+  $ycDang = count(array_filter($traPhongList ?? [], fn($x) => in_array($x['trang_thai'], ['dang_kiem_tra', 'cho_nhan_tien'], true)));
   $ycXong = count(array_filter($traPhongList ?? [], fn($x) => $x['trang_thai'] === 'da_thanh_ly'));
 ?>
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin-bottom:20px;">
@@ -174,10 +183,13 @@ $statusMap = [
             <div style="font-weight:700;color:var(--amber);">
               <?= number_format($yc['tien_coc_goc'] ?: $yc['tien_coc']) ?>đ
             </div>
-            <?php if ($yc['trang_thai'] === 'da_thanh_ly'): ?>
+            <?php if (in_array($yc['trang_thai'], ['da_thanh_ly', 'cho_nhan_tien'], true)): ?>
             <div style="font-size:11px;color:var(--green);font-weight:700;">
               Hoàn trả: <?= number_format($yc['tien_hoan_lai']) ?>đ
             </div>
+            <?php endif; ?>
+            <?php if ((int)($yc['du_dieu_kien_hoan_coc'] ?? 1) === 0): ?>
+            <div style="font-size:11px;color:var(--red);font-weight:700;">Mất cọc (báo ngoài ngày 1–5 tháng cuối)</div>
             <?php endif; ?>
           </td>
           <td style="padding:14px;">
@@ -188,6 +200,11 @@ $statusMap = [
               <a href="index.php?controller=bangiao&action=inBienBanTraPhong&id=<?=$yc['id']?>" target="_blank"
                  class="btn btn-outline" style="font-size:12px;padding:6px 12px;">
                 🖨 In phiếu quyết toán
+              </a>
+            <?php elseif ($yc['trang_thai'] === 'cho_nhan_tien'): ?>
+              <a href="index.php?controller=bangiao&action=kiemTraTraPhong&id=<?=$yc['id']?>"
+                 class="btn btn-outline" style="font-size:12px;padding:6px 12px;">
+                👁 Xem hóa đơn đã xác nhận
               </a>
             <?php else: ?>
               <a href="index.php?controller=bangiao&action=kiemTraTraPhong&id=<?=$yc['id']?>"

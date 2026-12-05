@@ -17,7 +17,8 @@ class HopDongController {
     }
 
     public function index() {
-        $filter = $_GET['filter'] ?? 'all';
+        // Mặc định chỉ hiện hợp đồng đang hiệu lực (hợp đồng đã thanh lý nằm ở tab "Hết hạn" / "Tất cả")
+        $filter = $_GET['filter'] ?? 'hieu_luc';
         $trangThai = ($filter !== 'all') ? $filter : null;
         $list = $this->model->getAll($trangThai);
         foreach ($list as &$hd) {

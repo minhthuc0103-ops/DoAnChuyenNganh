@@ -22,7 +22,15 @@ $npSau   = array_values(array_filter($nhanPhongImages['sau'] ?? [], fn($p) => is
   </a>
 </div>
 
-<?php if (!empty($_GET['msg'])): ?>
+<?php if (($_GET['msg'] ?? '') === 'confirmed'): ?>
+<div class="msg-alert msg-success" style="margin-bottom:14px;font-weight:700;">
+  ✅ Đã xác nhận hóa đơn quyết toán.
+  <?php if (!empty($_SESSION['qt_mail'])): $qtMail = $_SESSION['qt_mail']; unset($_SESSION['qt_mail']); ?>
+  <div style="font-weight:400;margin-top:4px;"><?= $qtMail['ok'] ? '📧' : '⚠️' ?> <?= htmlspecialchars($qtMail['msg']) ?></div>
+  <?php endif; ?>
+  <div style="font-weight:400;margin-top:4px;">🔔 Đã gửi thông báo cho người thuê. Đang chờ họ bấm xác nhận đã nhận tiền để hoàn tất.</div>
+</div>
+<?php elseif (!empty($_GET['msg'])): ?>
 <div class="msg-alert msg-success" style="margin-bottom:14px;">
   ✓ Đã lưu kết quả kiểm tra thành công.
 </div>
@@ -35,13 +43,33 @@ $npSau   = array_values(array_filter($nhanPhongImages['sau'] ?? [], fn($p) => is
     <div class="card-header">
       <div class="card-title">📝 Bảng kiểm tra chỉ số & Khấu trừ chi phí</div>
       <span class="pill <?= $yc['trang_thai'] === 'da_thanh_ly' ? 'p-green' : 'p-amber' ?>">
-        <?= $yc['trang_thai'] === 'da_thanh_ly' ? 'Đã thanh lý' : 'Đang xử lý quyết toán' ?>
+        <?= $yc['trang_thai'] === 'da_thanh_ly' ? 'Đã thanh lý'
+            : ($yc['trang_thai'] === 'cho_nhan_tien' ? '✅ Đã xác nhận hóa đơn · chờ khách nhận tiền' : 'Đang xử lý quyết toán') ?>
       </span>
     </div>
     <div class="card-body">
       <form method="POST" action="index.php?controller=bangiao&action=kiemTraTraPhong&id=<?=$yc['id']?>" enctype="multipart/form-data" id="formQuyetToan">
         <?= Csrf::field() ?>
         <input type="hidden" name="action_type" id="inputActionType" value="luu_nhap"/>
+
+        <?php if (!$duHoanCoc): ?>
+        <div style="background:rgba(239,68,68,.08);border:1px solid rgba(239,68,68,.4);border-radius:10px;padding:12px 14px;margin-bottom:16px;font-size:13px;line-height:1.6;">
+          ⚠️ <b style="color:var(--red);">KHÔNG HOÀN CỌC</b> — khách khai báo trả phòng ngày <?= date('d/m/Y', strtotime($yc['ngay_yeu_cau'])) ?>,
+          ngoài khung ngày <?= htmlspecialchars($quyTac['khung']) ?> (1–5 tháng cuối hợp đồng). Số tiền hoàn lại luôn là <b>0đ</b>.
+        </div>
+        <?php else: ?>
+        <div style="background:rgba(34,201,147,.07);border:1px solid rgba(34,201,147,.3);border-radius:10px;padding:10px 14px;margin-bottom:16px;font-size:12.5px;">
+          ✅ Khách khai báo đúng khung ngày <?= htmlspecialchars($quyTac['khung']) ?> — được hoàn cọc sau khi trừ các khoản phát sinh.
+        </div>
+        <?php endif; ?>
+
+        <?php if ($daKhoa): ?>
+        <div style="background:rgba(79,142,247,.08);border:1px solid rgba(79,142,247,.3);border-radius:10px;padding:12px 14px;margin-bottom:16px;font-size:13px;line-height:1.6;">
+          🔒 <?= $yc['trang_thai'] === 'da_thanh_ly' ? 'Yêu cầu đã thanh lý, không thể sửa quyết toán.' : 'Hóa đơn đã được xác nhận và gửi cho người thuê, không thể sửa. Đang chờ người thuê xác nhận đã nhận tiền.' ?>
+        </div>
+        <?php endif; ?>
+
+        <fieldset <?= $daKhoa ? 'disabled' : '' ?> style="border:0;padding:0;margin:0;min-width:0;">
 
         <!-- 1. TIỀN ĐIỆN PHÁT SINH -->
         <div style="background:var(--bg3);border-radius:10px;padding:16px;margin-bottom:16px;border:1px solid var(--border);">
@@ -222,16 +250,32 @@ $npSau   = array_values(array_filter($nhanPhongImages['sau'] ?? [], fn($p) => is
                     placeholder="Ghi chú xác nhận về tình trạng phòng và hoàn cọc..."><?= htmlspecialchars($yc['ghi_chu_ql'] ?? '') ?></textarea>
         </div>
 
+        </fieldset>
+
         <!-- NÚT HÀNH ĐỘNG -->
+        <?php if (!$daKhoa): ?>
         <div style="display:flex;justify-content:flex-end;gap:12px;border-top:1px solid var(--border);padding-top:16px;">
           <button type="button" class="btn btn-outline" onclick="submitQuyetToan('luu_nhap')">
             💾 Lưu bản nháp
           </button>
-          <button type="button" class="btn btn-primary" onclick="submitQuyetToan('hoan_tat')" style="font-weight:700;">
-            ✅ Xác nhận hoàn tất thanh lý & Trả phòng
+          <button type="button" class="btn btn-primary" onclick="submitQuyetToan('xac_nhan')" style="font-weight:700;">
+            ✅ Xác nhận hóa đơn & gửi cho người thuê
           </button>
         </div>
+        <?php endif; ?>
       </form>
+
+      <?php if ($yc['trang_thai'] === 'cho_nhan_tien'): ?>
+      <div style="display:flex;justify-content:flex-end;gap:12px;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:16px;margin-top:8px;">
+        <a href="index.php?controller=bangiao&action=inBienBanTraPhong&id=<?= (int)$yc['id'] ?>" target="_blank" class="btn btn-outline">🖨 In phiếu quyết toán</a>
+        <form method="POST" action="index.php?controller=bangiao&action=hoanTatThayNguoiThue" style="margin:0;"
+              onsubmit="return confirm('Hoàn tất thay người thuê? Chỉ dùng khi khách đã nhận tiền mà chưa bấm xác nhận. Hợp đồng sẽ kết thúc và phòng chuyển về TRỐNG.')">
+          <?= Csrf::field() ?>
+          <input type="hidden" name="id" value="<?= (int)$yc['id'] ?>"/>
+          <button type="submit" class="btn btn-outline" style="color:var(--amber);">⚡ Hoàn tất thay người thuê</button>
+        </form>
+      </div>
+      <?php endif; ?>
     </div>
   </div>
 
@@ -301,6 +345,7 @@ $npSau   = array_values(array_filter($nhanPhongImages['sau'] ?? [], fn($p) => is
 </div>
 
 <script>
+const DU_HOAN_COC = <?= $duHoanCoc ? 'true' : 'false' ?>;
 function tinhQuyetToan() {
   const cocGoc = parseFloat(document.getElementById('inputTienCoc').value) || 0;
 
@@ -321,7 +366,7 @@ function tinhQuyetToan() {
   const chiPhiKhac = parseFloat(document.getElementById('chiPhiKhac').value) || 0;
 
   const tongKhauTru = tienDien + tienNuoc + huHong + veSinh + chiPhiKhac;
-  const tienHoanLai = Math.max(0, cocGoc - tongKhauTru);
+  const tienHoanLai = DU_HOAN_COC ? Math.max(0, cocGoc - tongKhauTru) : 0;   // khai báo sai khung ngày 1–5 tháng cuối: mất cọc
 
   // Hiển thị
   document.getElementById('lblSoDien').textContent = soDien.toLocaleString();
@@ -390,12 +435,21 @@ async function quetChiSoQuyetToan(input, loai) {
 
 function submitQuyetToan(type) {
   document.getElementById('inputActionType').value = type;
-  if (type === 'hoan_tat') {
-    if (!confirm('XÁC NHẬN THANH LÝ:\nKhi xác nhận hoàn tất, Hợp đồng sẽ kết thúc, phòng sẽ chuyển về trạng thái TRỐNG và tạo biên bản trả phòng tự động.\nBạn có chắc chắn muốn thực hiện?')) {
+  if (type === 'xac_nhan') {
+    if (!confirm('XÁC NHẬN HÓA ĐƠN QUYẾT TOÁN:\nHóa đơn sẽ được gửi qua email và thông báo cho người thuê.\nHợp đồng chỉ kết thúc và phòng chỉ về TRỐNG sau khi người thuê bấm xác nhận đã nhận tiền.\nBạn có chắc chắn?')) {
       return;
     }
   }
-  document.getElementById('formQuyetToan').submit();
+  // Cho người dùng thấy ngay là đang xử lý (tạo phiếu PDF + gửi email mất vài giây), tránh bấm lại nhiều lần
+  document.querySelectorAll('#formQuyetToan button').forEach(b => { b.disabled = true; b.style.opacity = '.6'; b.style.cursor = 'wait'; });
+  const ov = document.createElement('div');
+  ov.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(10,12,20,.72);display:flex;align-items:center;justify-content:center;';
+  ov.innerHTML = '<div style="background:var(--bg2,#1b1e2b);border:1px solid var(--border,#333);border-radius:14px;padding:26px 34px;text-align:center;color:var(--text,#fff);max-width:360px;">'
+    + '<div style="font-size:34px;margin-bottom:8px;">⏳</div>'
+    + '<div style="font-weight:700;font-size:15px;margin-bottom:6px;">' + (type === 'xac_nhan' ? 'Đang xác nhận hóa đơn & gửi email cho người thuê...' : 'Đang lưu bản nháp...') + '</div>'
+    + '<div style="font-size:12px;color:var(--text3,#9aa);">Vui lòng đợi vài giây, đừng đóng hoặc tải lại trang.</div></div>';
+  document.body.appendChild(ov);
+  setTimeout(() => document.getElementById('formQuyetToan').submit(), 50);   // để trình duyệt kịp vẽ hiệu ứng trước khi gửi
 }
 
 document.addEventListener('DOMContentLoaded', () => {

@@ -3,8 +3,8 @@ require_once __DIR__ . '/../config/notify.php';
 
 /**
  * Gửi "Phiếu quyết toán trả phòng" (thanh lý hợp đồng) cho người thuê qua email, kèm file PDF.
- * Dùng ngay sau khi chủ trọ bấm "Xác nhận hoàn tất thanh lý & Trả phòng".
- * Không ném lỗi: gửi thất bại chỉ trả về thông báo, không làm hỏng việc thanh lý.
+ * Dùng khi chủ trọ bấm "Xác nhận hóa đơn": người thuê nhận email + PDF, rồi tự bấm xác nhận đã nhận tiền để hoàn tất.
+ * Không ném lỗi: gửi thất bại chỉ trả về thông báo, không làm hỏng việc xác nhận.
  */
 class QuyetToanThongBao
 {
@@ -36,7 +36,7 @@ class QuyetToanThongBao
 
         [$ok, $loi] = Mailer::gui(
             $d['email'], $d['ten'],
-            'Phiếu quyết toán trả phòng – Phòng ' . $d['phong'],
+            'Hóa đơn quyết toán trả phòng – Phòng ' . $d['phong'],
             self::htmlEmail($d), self::textEmail($d), $dinhKem
         );
         return $ok
@@ -91,6 +91,7 @@ class QuyetToanThongBao
             'khac'      => (float)$r['chi_phi_khac'], 'ghi_chu_khac' => (string)($r['ghi_chu_khac'] ?? ''),
             'khau_tru'  => $khauTru,
             'hoan_lai'  => (float)$r['tien_hoan_lai'],
+            'mat_coc'   => (int)($r['du_dieu_kien_hoan_coc'] ?? 1) === 0,   // khai báo ngoài ngày 1–5 tháng cuối
             'ghi_chu_ql'=> (string)($r['ghi_chu_ql'] ?? ''),
             'ngan_hang' => (string)($r['ngan_hang'] ?? ''),
             'so_tk'     => (string)($r['so_tai_khoan'] ?? ''),
@@ -125,17 +126,21 @@ class QuyetToanThongBao
 
     private static function textEmail(array $d): string
     {
-        $t = 'Chào ' . ($d['ten'] ?: 'bạn') . ",\n\nPhiếu quyết toán trả phòng – Phòng {$d['phong']} (ngày " . self::ngay($d['ngay']) . "):\n"
+        $t = 'Chào ' . ($d['ten'] ?: 'bạn') . ",\n\nQuản lý đã xác nhận hóa đơn quyết toán trả phòng – Phòng {$d['phong']} (ngày " . self::ngay($d['ngay']) . "):\n"
            . '- Tiền cọc: ' . self::t($d['coc']) . "\n";
         foreach (self::dong($d) as $r) {
             $t .= '- ' . $r[0] . ': -' . self::t($r[1]) . "\n";
         }
         $t .= 'TỔNG KHẤU TRỪ: ' . self::t($d['khau_tru']) . "\n"
             . 'SỐ TIỀN HOÀN LẠI: ' . self::t($d['hoan_lai']) . "\n";
-        if ($d['hoan_lai'] > 0 && $d['so_tk'] !== '') {
+        if ($d['mat_coc']) {
+            $t .= "Lưu ý: bạn khai báo trả phòng ngoài ngày 1–5 của tháng cuối hợp đồng nên tiền cọc không được hoàn.\n";
+        } elseif ($d['hoan_lai'] > 0 && $d['so_tk'] !== '') {
             $t .= 'Hoàn về: ' . $d['ngan_hang'] . ' ' . $d['so_tk'] . ' - ' . $d['chu_tk'] . "\n";
         }
-        return $t . "\nPhiếu PDF chi tiết đính kèm. Email tự động từ RoomManager.\n";
+        $t .= "\nKhi " . ($d['hoan_lai'] > 0 ? 'đã nhận đủ tiền hoàn cọc' : 'đã xem xong hóa đơn')
+            . ', vào RoomManager > Bàn giao & Trả phòng và bấm "Xác nhận" để hoàn tất.' . "\n";
+        return $t . "Phiếu PDF chi tiết đính kèm. Email tự động từ RoomManager.\n";
     }
 
     private static function htmlEmail(array $d): string
@@ -165,10 +170,16 @@ class QuyetToanThongBao
             . '<div style="font-size:20px;font-weight:700">Phiếu quyết toán trả phòng</div></div>'
             . '<div style="padding:22px">'
             . '<p style="margin:0 0 6px;color:#222">Chào <b>' . $e($d['ten'] ?: 'bạn') . '</b>,</p>'
-            . '<p style="margin:0 0 16px;color:#444;line-height:1.6">Hợp đồng của bạn đã được thanh lý ngày <b>' . $e(self::ngay($d['ngay'])) . '</b>. Dưới đây là bảng quyết toán tiền cọc.</p>'
+            . '<p style="margin:0 0 16px;color:#444;line-height:1.6">Quản lý đã <b>xác nhận hóa đơn quyết toán trả phòng</b> ngày <b>' . $e(self::ngay($d['ngay'])) . '</b>. Dưới đây là bảng quyết toán tiền cọc.</p>'
             . '<div style="margin-bottom:10px;color:#666;font-size:13px">Phòng <b>' . $e($d['phong']) . '</b>' . ($d['khu'] !== '' ? ' · ' . $e($d['khu']) : '') . '</div>'
             . '<table style="width:100%;border-collapse:collapse;font-size:14px">' . $bang . '</table>'
             . $nganHang . $ghiChu
+            . ($d['mat_coc']
+                ? '<div style="margin-top:14px;padding:12px 14px;background:#fff4f4;border:1px solid #f0b4b4;border-radius:8px;color:#8a1f1f;font-size:14px;line-height:1.6"><b>Không hoàn tiền cọc:</b> bạn khai báo trả phòng ngoài ngày 1–5 của tháng cuối hợp đồng.</div>'
+                : '')
+            . '<div style="margin-top:14px;padding:12px 14px;background:#f1faf4;border:1px solid #b7e0c5;border-radius:8px;color:#1f5a35;font-size:14px;line-height:1.6">'
+            . 'Khi ' . ($d['hoan_lai'] > 0 ? '<b>đã nhận đủ tiền hoàn cọc</b>' : '<b>đã xem xong hóa đơn</b>')
+            . ', vui lòng vào RoomManager → Bàn giao &amp; Trả phòng và bấm <b>Xác nhận</b> để hoàn tất trả phòng.</div>'
             . '<p style="margin:16px 0 0;color:#666;font-size:13px">Phiếu quyết toán chi tiết (PDF) được đính kèm email này.</p>'
             . '</div><div style="padding:12px 22px;background:#fafbfc;color:#888;font-size:12px">Email tự động, vui lòng không trả lời thư này.</div>'
             . '</div></body></html>';
@@ -206,7 +217,7 @@ class QuyetToanThongBao
         <div style="font-weight:bold;font-size:12pt">' . $e(mb_strtoupper($d['khu'] !== '' ? $d['khu'] : 'NHÀ TRỌ', 'UTF-8')) . '</div>
         <div style="font-style:italic">' . $e($d['dia_chi']) . '</div>
         <h1>PHIẾU QUYẾT TOÁN TRẢ PHÒNG</h1>
-        <div class="phu">Phòng ' . $e($d['phong']) . ' · Ngày thanh lý ' . $e(self::ngay($d['ngay'])) . ' · Mã #' . (int)$d['id'] . '</div>
+        <div class="phu">Phòng ' . $e($d['phong']) . ' · Ngày lập ' . $e(self::ngay($d['ngay'])) . ' · Mã #' . (int)$d['id'] . '</div>
         <table style="margin-bottom:12px"><tr>
           <td><b>Người thuê:</b> ' . $e($d['ten']) . '</td>
           <td style="text-align:right"><b>Thời hạn hợp đồng:</b> ' . $e(self::ngay($d['bat_dau']) . ' – ' . self::ngay($d['ket_thuc'])) . '</td>
@@ -220,7 +231,8 @@ class QuyetToanThongBao
         </table>
         ' . $nganHang
         . ($d['ghi_chu_ql'] !== '' ? '<div class="box"><b>Ghi chú của quản lý:</b> ' . $e($d['ghi_chu_ql']) . '</div>' : '')
-        . '<div class="cuoi">Phiếu tạo tự động từ RoomManager khi chủ trọ xác nhận hoàn tất thanh lý.</div>
+        . ($d['mat_coc'] ? '<div class="box" style="background:#fff4f4;border-color:#f0b4b4;color:#8a1f1f"><b>Không hoàn tiền cọc:</b> khai báo trả phòng ngoài ngày 1–5 của tháng cuối hợp đồng.</div>' : '')
+        . '<div class="cuoi">Phiếu tạo tự động từ RoomManager khi chủ trọ xác nhận hóa đơn quyết toán.</div>
         </body></html>';
 
         require_once self::LIB;
